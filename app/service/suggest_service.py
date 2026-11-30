@@ -352,7 +352,7 @@ class SuggestService:
                     score = result.probability[1]
                     if score < self.suggest_threshold:
                         continue
-                    log_match = best_log_match(result.data.mrHit)
+                    log_match = best_log_match(request_item, result.data.mrHit)
                     if log_match is None:
                         LOGGER.debug(f"Test item '{result.identity}' has no matched logs")
                         continue

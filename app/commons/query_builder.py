@@ -23,6 +23,7 @@ the request logs by the inner hits name.
 from abc import ABCMeta, abstractmethod
 from typing import Any, Optional
 
+from app.commons.log_match import log_match_score
 from app.commons.model.db import Hit, InnerHit
 from app.commons.model.launch_objects import Launch, SearchConfig, TestItemInfo
 from app.commons.model.test_item_index import LogData, TestItemIndexData
@@ -158,34 +159,60 @@ def parse_log_inner_hits_name(name: str) -> Optional[int]:
     return int(log_index)
 
 
-def extract_log_matches(hit: Hit[TestItemIndexData]) -> dict[int, list[InnerHit[LogData]]]:
-    """Extract found logs matched to each request log from the named inner hits of a found Test Item.
+def _score_log_matches(
+    request_item: TestItemIndexData, hit: Hit[TestItemIndexData]
+) -> dict[int, list[tuple[float, InnerHit[LogData]]]]:
+    """Score found logs matched to each request log by `log_match_score`, the search engine score is not used.
 
+    :param request_item: Request Test Item
     :param hit: Found Test Item hit
-    :return: Request log position mapped to the found logs matched to it, best first; only matched request logs
+    :return: Request log position mapped to the scores and found logs matched to it, best first, the search order
+             breaks ties; only matched request logs, in the order of request logs
     """
-    matches: dict[int, list[InnerHit[LogData]]] = {}
+    request_logs = request_item.logs or []
+    matches: dict[int, list[tuple[float, InnerHit[LogData]]]] = {}
     for name, log_hits in (hit.inner_hits or {}).items():
         log_index = parse_log_inner_hits_name(name)
-        if log_index is None:
+        if log_index is None or log_index >= len(request_logs) or not log_hits:
             continue
-        if log_hits:
-            matches[log_index] = log_hits
+        request_log = request_logs[log_index]
+        scored = [(log_match_score(request_log, log_hit.source), log_hit) for log_hit in log_hits]
+        matches[log_index] = sorted(scored, key=lambda scored_hit: -scored_hit[0])
     return dict(sorted(matches.items()))
 
 
-def best_log_match(hit: Hit[TestItemIndexData]) -> Optional[tuple[int, InnerHit[LogData]]]:
-    """Find the best scored pair of a request log and a found log in a found Test Item.
+def extract_log_matches(
+    request_item: TestItemIndexData, hit: Hit[TestItemIndexData]
+) -> dict[int, list[InnerHit[LogData]]]:
+    """Extract found logs matched to each request log from the named inner hits of a found Test Item.
 
+    :param request_item: Request Test Item
     :param hit: Found Test Item hit
-    :return: Request log position and the found log, or None if nothing matched
+    :return: Request log position mapped to the found logs matched to it, best matching first by
+             `log_match_score`; only matched request logs, in the order of request logs
     """
-    best: Optional[tuple[int, InnerHit[LogData]]] = None
-    for log_index, log_hits in extract_log_matches(hit).items():
-        top_hit = log_hits[0]
-        if best is None or (top_hit.score or 0.0) > (best[1].score or 0.0):
-            best = (log_index, top_hit)
-    return best
+    return {
+        log_index: [log_hit for _, log_hit in scored]
+        for log_index, scored in _score_log_matches(request_item, hit).items()
+    }
+
+
+def best_log_match(
+    request_item: TestItemIndexData, hit: Hit[TestItemIndexData]
+) -> Optional[tuple[int, InnerHit[LogData]]]:
+    """Find the best matching pair of a request log and a found log in a found Test Item by `log_match_score`.
+
+    :param request_item: Request Test Item
+    :param hit: Found Test Item hit
+    :return: Request log position and the found log, or None if nothing matched; of equal pairs, the one of the
+             first request log
+    """
+    best: Optional[tuple[float, int, InnerHit[LogData]]] = None
+    for log_index, scored in _score_log_matches(request_item, hit).items():
+        top_score, top_hit = scored[0]
+        if best is None or top_score > best[0]:
+            best = (top_score, log_index, top_hit)
+    return None if best is None else (best[1], best[2])
 
 
 def create_path(query: dict, path: tuple[str, ...], value: Any) -> Any:

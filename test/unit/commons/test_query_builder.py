@@ -81,17 +81,6 @@ def build_hit(inner_hits: dict[str, Any]) -> Hit[TestItemIndexData]:
     )
 
 
-def build_inner_hits_group(*log_hits: tuple[str, float]) -> dict[str, Any]:
-    return {
-        "hits": {
-            "hits": [
-                {"_id": log_id, "_score": score, "_source": {"log_id": log_id, "log_level": 40000}}
-                for log_id, score in log_hits
-            ]
-        }
-    }
-
-
 def test_one_named_clause_per_log_aligned_by_position():
     request_item = build_request_item(
         [build_log("1", "first error"), build_log("2", ""), build_log("3", "third error")]
@@ -292,32 +281,73 @@ def test_add_start_time_decay():
     assert decayed["size"] == query["size"]
 
 
-def test_extract_log_matches():
+def build_error_log(log_id: str, exception: str, message: str, frames: list[str]) -> LogData:
+    stacktrace = "\n".join(f"at {frame}" for frame in frames)
+    return LogData(
+        log_id=log_id,
+        log_level=40000,
+        found_exceptions=exception,
+        detected_message=f"{exception}: {message}",
+        stacktrace=stacktrace,
+        whole_message=f"{exception}: {message}\n{stacktrace}",
+    )
+
+
+TIMEOUT_FRAMES = [
+    "com.example.db.Pool.acquire(Pool.java:120)",
+    "com.example.db.Repo.find(Repo.java:45)",
+    "com.example.service.UserService.load(UserService.java:88)",
+    "com.example.tests.UserTest.userIsLoaded(UserTest.java:31)",
+]
+TIMEOUT_LOG = build_error_log(
+    "", "java.sql.SQLTimeoutException", "Connection is not available, request timed out after 30000ms", TIMEOUT_FRAMES
+)
+SHORT_LOG = LogData(log_id="", log_level=40000, detected_message="ERROR!", whole_message="ERROR!")
+
+
+def build_log_group(*log_hits: tuple[LogData, str, float]) -> dict[str, Any]:
+    """Build a raw inner hits group from logs, their IDs and their search scores."""
+    return {
+        "hits": {
+            "hits": [
+                {"_score": score, "_source": log.model_copy(update={"log_id": log_id}).model_dump()}
+                for log, log_id, score in log_hits
+            ]
+        }
+    }
+
+
+def test_extract_log_matches_orders_found_logs_by_log_match_score():
+    request_item = build_request_item(
+        [TIMEOUT_LOG.model_copy(update={"log_id": "0"}), SHORT_LOG.model_copy(update={"log_id": "1"})]
+    )
     hit = build_hit(
         {
-            "log_2": build_inner_hits_group(("21", 3.0), ("22", 1.0)),
-            "log_0": build_inner_hits_group(("01", 2.0)),
-            "log_1": build_inner_hits_group(),
-            "other": build_inner_hits_group(("99", 9.0)),
+            "log_0": build_log_group((SHORT_LOG, "01", 9.0), (TIMEOUT_LOG, "02", 1.0)),
+            "log_1": build_log_group(),
+            "log_5": build_log_group((TIMEOUT_LOG, "51", 1.0)),
+            "other": build_log_group((TIMEOUT_LOG, "99", 9.0)),
         }
     )
 
-    matches = extract_log_matches(hit)
+    matches = extract_log_matches(request_item, hit)
 
-    assert list(matches.keys()) == [0, 2]
-    assert [log_hit.source.log_id for log_hit in matches[0]] == ["01"]
-    assert [log_hit.source.log_id for log_hit in matches[2]] == ["21", "22"]
+    assert list(matches.keys()) == [0], "only matched request logs, which exist in the request, are returned"
+    assert [log_hit.source.log_id for log_hit in matches[0]] == ["02", "01"], "search scores must not be used"
 
 
-def test_best_log_match():
+def test_best_log_match_prefers_long_match_over_equal_short_logs():
+    request_item = build_request_item(
+        [SHORT_LOG.model_copy(update={"log_id": "0"}), TIMEOUT_LOG.model_copy(update={"log_id": "1"})]
+    )
     hit = build_hit(
         {
-            "log_0": build_inner_hits_group(("01", 2.0)),
-            "log_1": build_inner_hits_group(("11", 4.0), ("12", 1.0)),
+            "log_0": build_log_group((SHORT_LOG, "01", 50.0)),
+            "log_1": build_log_group((TIMEOUT_LOG, "11", 1.0)),
         }
     )
 
-    log_match = best_log_match(hit)
+    log_match = best_log_match(request_item, hit)
 
     assert log_match is not None
     log_index, log_hit = log_match
@@ -325,8 +355,26 @@ def test_best_log_match():
     assert log_hit.source.log_id == "11"
 
 
+def test_best_log_match_takes_first_request_log_of_equal_pairs():
+    request_item = build_request_item(
+        [TIMEOUT_LOG.model_copy(update={"log_id": "0"}), TIMEOUT_LOG.model_copy(update={"log_id": "1"})]
+    )
+    hit = build_hit(
+        {
+            "log_1": build_log_group((TIMEOUT_LOG, "11", 9.0)),
+            "log_0": build_log_group((TIMEOUT_LOG, "01", 1.0)),
+        }
+    )
+
+    log_match = best_log_match(request_item, hit)
+
+    assert log_match is not None
+    assert log_match[0] == 0
+    assert log_match[1].source.log_id == "01"
+
+
 def test_best_log_match_without_matches():
-    assert best_log_match(build_hit({})) is None
+    assert best_log_match(build_request_item([TIMEOUT_LOG]), build_hit({})) is None
 
 
 @pytest.mark.parametrize("name, expected_index", [("log_0", 0), ("log_12", 12), ("log_", None), ("other", None)])

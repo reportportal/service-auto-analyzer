@@ -61,7 +61,7 @@ def build_hit(test_item_id: str, inner_hits: dict[str, list[LogData]], **extra: 
 
 
 def get_inner_log_ids(hit: Hit[TestItemIndexData], name: str) -> list[str]:
-    return [raw_hit["_id"] for raw_hit in hit.inner_hits[name]["hits"]["hits"]]
+    return [log_hit.source.log_id for log_hit in hit.inner_hits[name]]
 
 
 def build_filter(min_similarity: float = 0.4, all_fields: bool = False) -> SimilarityFilter:
@@ -100,7 +100,7 @@ def test_found_items_without_log_matches_are_removed():
 
 def test_only_similar_found_logs_are_left_in_inner_hits():
     request_item = build_request_item(REQUEST_MESSAGE, "Connection refused by the database host")
-    other_inner_hits = {"hits": {"hits": [{"_id": "99"}]}}
+    other_inner_hits = {"hits": {"hits": [{"_id": "99", "_source": build_log("99", SIMILAR_MESSAGE).model_dump()}]}}
     hit = build_hit(
         "1",
         {
@@ -116,8 +116,8 @@ def test_only_similar_found_logs_are_left_in_inner_hits():
     filtered_hit = filtered_hits[0]
     assert set(filtered_hit.inner_hits.keys()) == {"log_0", "other"}
     assert get_inner_log_ids(filtered_hit, "log_0") == ["11"]
-    assert filtered_hit.inner_hits["log_0"]["hits"]["max_score"] == 1.0
-    assert filtered_hit.inner_hits["other"] == other_inner_hits
+    assert filtered_hit.inner_hits["other"] == hit.inner_hits["other"]
+    assert get_inner_log_ids(filtered_hit, "other") == ["99"]
     assert get_inner_log_ids(hit, "log_0") == ["10", "11"]
     assert get_inner_log_ids(hit, "log_1") == ["12"]
 

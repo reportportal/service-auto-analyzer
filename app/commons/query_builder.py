@@ -23,7 +23,7 @@ the request logs by the inner hits name.
 from abc import ABCMeta, abstractmethod
 from typing import Any, Optional
 
-from app.commons.model.db import Hit
+from app.commons.model.db import Hit, InnerHit
 from app.commons.model.launch_objects import Launch, SearchConfig, TestItemInfo
 from app.commons.model.test_item_index import LogData, TestItemIndexData
 
@@ -158,31 +158,29 @@ def parse_log_inner_hits_name(name: str) -> Optional[int]:
     return int(log_index)
 
 
-def extract_log_matches(hit: Hit[TestItemIndexData]) -> dict[int, list[Hit[LogData]]]:
+def extract_log_matches(hit: Hit[TestItemIndexData]) -> dict[int, list[InnerHit[LogData]]]:
     """Extract found logs matched to each request log from the named inner hits of a found Test Item.
 
     :param hit: Found Test Item hit
     :return: Request log position mapped to the found logs matched to it, best first; only matched request logs
     """
-    matches: dict[int, list[Hit[LogData]]] = {}
-    for name, group in (hit.inner_hits or {}).items():
+    matches: dict[int, list[InnerHit[LogData]]] = {}
+    for name, log_hits in (hit.inner_hits or {}).items():
         log_index = parse_log_inner_hits_name(name)
         if log_index is None:
             continue
-        raw_hits = (group or {}).get("hits", {}).get("hits", [])
-        log_hits = [Hit[LogData].from_dict(raw_hit) for raw_hit in raw_hits]
         if log_hits:
             matches[log_index] = log_hits
     return dict(sorted(matches.items()))
 
 
-def best_log_match(hit: Hit[TestItemIndexData]) -> Optional[tuple[int, Hit[LogData]]]:
+def best_log_match(hit: Hit[TestItemIndexData]) -> Optional[tuple[int, InnerHit[LogData]]]:
     """Find the best scored pair of a request log and a found log in a found Test Item.
 
     :param hit: Found Test Item hit
     :return: Request log position and the found log, or None if nothing matched
     """
-    best: Optional[tuple[int, Hit[LogData]]] = None
+    best: Optional[tuple[int, InnerHit[LogData]]] = None
     for log_index, log_hits in extract_log_matches(hit).items():
         top_hit = log_hits[0]
         if best is None or (top_hit.score or 0.0) > (best[1].score or 0.0):

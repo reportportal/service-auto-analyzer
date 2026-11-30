@@ -195,7 +195,9 @@ def test_train_uses_os_client_and_issue_history(model_type: ModelType) -> None:
         _make_similar_hit(candidate_si, 1.0),
     ]
     os_client.search = mock.Mock(side_effect=lambda _p, _r: iter(project_hits))
-    os_client.msearch_grouped = mock.Mock(side_effect=lambda _p, queries: iter([similar_hits] * (len(queries) // 2)))
+    os_client.msearch_grouped = mock.Mock(
+        side_effect=lambda _p, queries, _hit_type: iter([similar_hits] * (len(queries) // 2))
+    )
 
     training = AnalysisModelTraining(
         APP_CONFIG,
@@ -223,8 +225,9 @@ def test_train_uses_os_client_and_issue_history(model_type: ModelType) -> None:
 
     # One query per Test Item with issue history, all of them in one multi search
     os_client.msearch_grouped.assert_called_once()
-    project_id, queries = os_client.msearch_grouped.call_args_list[0][0]
+    project_id, queries, hit_type = os_client.msearch_grouped.call_args_list[0][0]
     assert project_id == 123
+    assert hit_type is Hit[TestItemIndexData], "found Test Items should hold single logs in inner hits"
     assert len(queries) == 8, "multi search should have a header and a body for each of 4 Test Items"
     assert queries[0::2] == [{}] * 4
     item_query = queries[1]["query"]["function_score"]["query"]["bool"]
@@ -309,7 +312,7 @@ def test_similar_items_are_searched_in_batches_with_second_round_for_negatives()
         "3": [_make_similar_hit(_make_item("31", "pb001", "network is unreachable"), 1.0)],
     }
 
-    def respond(_project_id, body):
+    def respond(_project_id, body, _hit_type):
         groups = []
         for query in body[1::2]:
             must_not = query["query"]["function_score"]["query"]["bool"]["must_not"]

@@ -5,6 +5,7 @@ import pytest
 from opensearchpy import ConnectionError as OsConnectionError
 from opensearchpy import TransportError
 
+from app.commons.model.db import Hit
 from app.commons.model.test_item_index import (
     LogClusterData,
     LogData,
@@ -515,6 +516,35 @@ def test_msearch_batched_keeps_alignment_when_a_batch_fails(os_client_mock, app_
     assert results[1] == []
     assert [hit.source.test_item_id for hit in results[2]] == ["2"]
     assert os_client_mock.msearch.call_count == 2
+
+
+def test_msearch_batched_builds_hits_of_given_type(os_client_mock, app_config):
+    os_client_mock.indices.get.return_value = {}
+    merged_log = {"log_ids": ["10", "11"], "log_level": 40000}
+    os_client_mock.msearch.return_value = {
+        "responses": [
+            {
+                "hits": {
+                    "hits": [
+                        {
+                            "_id": "1",
+                            "_score": 1.0,
+                            "_source": {"test_item_id": "1", "launch_id": "2"},
+                            "inner_hits": {"merged_small_logs": {"hits": {"hits": [{"_source": merged_log}]}}},
+                        }
+                    ]
+                }
+            }
+        ]
+    }
+    client = OsClient(app_config, os_client=os_client_mock)
+
+    results = list(client.msearch_batched(PROJECT_ID, [{}], 20, Hit[TestItemIndexData, MergedLogData]))
+
+    assert len(results) == 1
+    assert len(results[0]) == 1
+    found_logs = [log_hit.source for log_hit in results[0][0].inner_hits["merged_small_logs"]]
+    assert found_logs == [MergedLogData(log_ids=["10", "11"], log_level=40000)]
 
 
 def test_msearch_batched_does_nothing_without_queries(os_client_mock, app_config):

@@ -48,6 +48,10 @@ from app.utils import text_processing, utils
 
 LOGGER = logging.getLogger("analyzerApp.clusterService")
 
+# Single and merged logs are searched in one multi search, a found log is read as the type it validates against:
+# `LogData` has `log_id`, `MergedLogData` has `log_ids`
+ClusterHit = Hit[TestItemIndexData, LogData | MergedLogData]
+
 LOGS_PATH = "logs"
 MERGED_LOGS_PATH = "merged_small_logs"
 CLUSTER_LOG_FIELDS = [
@@ -540,7 +544,7 @@ class ClusterService:
         return self._get_query_with_start_time_decay(query)
 
     def _collect_similar_logs(
-        self, log: Log, launch_info: LaunchInfoForClustering, hits: list[Hit[TestItemIndexData]]
+        self, log: Log, launch_info: LaunchInfoForClustering, hits: list[ClusterHit]
     ) -> dict[int, Log]:
         """Collect found logs, which can join the cluster of the given log.
 
@@ -553,18 +557,8 @@ class ClusterService:
         path = MERGED_LOGS_PATH if log.merged else LOGS_PATH
         ind = 0
         for hit in hits:
-            inner_hits = hit.inner_hits
-            if not inner_hits:
-                continue
-            inner_hits_logs = inner_hits.get(path, {})
-            if not inner_hits_logs:
-                continue
-            for raw_inner_hit in inner_hits_logs.get("hits", {}).get("hits", []):
-                inner_log_data: ClusterLogData
-                if log.merged:
-                    inner_log_data = Hit[MergedLogData].from_dict(raw_inner_hit).source
-                else:
-                    inner_log_data = Hit[LogData].from_dict(raw_inner_hit).source
+            for log_hit in (hit.inner_hits or {}).get(path, []):
+                inner_log_data = log_hit.source
                 log_message = _prepare_clustering_message(inner_log_data.whole_message, launch_info, log.merged)
                 if not log_message:
                     continue
@@ -624,7 +618,7 @@ class ClusterService:
 
         additional_clusters: dict[int, ClusterInfo] = {}
         found_hits = self.os_client.msearch_batched(
-            launch_info.project, queries, self.search_cfg.AnalysisQueryBatchSize
+            launch_info.project, queries, self.search_cfg.AnalysisQueryBatchSize, ClusterHit
         )
         for (global_group_idx, log, min_should_match), hits in zip(planned, found_hits):
             similar_logs = self._collect_similar_logs(log, launch_info, hits)

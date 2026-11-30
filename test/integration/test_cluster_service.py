@@ -668,6 +668,59 @@ def test_find_clusters_groups_same_logs_of_different_items(
 
 # noinspection PyUnresolvedReferences
 @mock.patch("opensearchpy.helpers.bulk")
+def test_find_clusters_searches_single_and_merged_logs_in_one_request(
+    mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: OpenSearch
+) -> None:
+    """Single and merged logs are searched in one multi search, every found log is read as its own type."""
+    launch_info = build_launch_info(
+        build_test_item(6001, [(7001, ERROR_LEVEL, BIG_LOG_TEXT)]),
+        build_test_item(6002, [(7002, ERROR_LEVEL, "Small error log 1"), (7003, ERROR_LEVEL, "Small error log 2")]),
+    )
+    previous_single_log = {
+        "log_id": "8001",
+        "log_level": ERROR_LEVEL,
+        "whole_message": BIG_LOG_TEXT,
+        "cluster_id": "11111111111",
+        "cluster_message": "Previous big log cluster",
+    }
+    previous_merged_log = {
+        "log_ids": ["8002", "8003"],
+        "log_level": ERROR_LEVEL,
+        "whole_message": "Small error log 1\nSmall error log 2",
+        "cluster_id": "22222222222",
+        "cluster_message": "Previous small logs cluster",
+        "cluster_with_numbers": True,
+    }
+
+    def respond(body: list[dict[str, Any]], index: str) -> dict[str, Any]:
+        responses = []
+        for query in body[1::2]:
+            path = get_nested_query(query)["path"]
+            source = previous_merged_log if path == "merged_small_logs" else previous_single_log
+            found_hit = {
+                "_id": "6100",
+                "_score": 9.5,
+                "_source": {"launch_id": "5000", "test_item_id": "6100", "launch_name": "Launch"},
+                "inner_hits": {path: {"hits": {"hits": [{"_score": 9.5, "_source": source}]}}},
+            }
+            responses.append({"hits": {"hits": [found_hit]}})
+        return {"responses": responses}
+
+    mocked_opensearch_client.msearch.side_effect = respond
+    mock_bulk.return_value = (1, [])
+
+    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+
+    mocked_opensearch_client.msearch.assert_called_once()
+    paths = [get_nested_query(query)["path"] for query in get_msearch_queries(mocked_opensearch_client)]
+    assert sorted(paths) == ["logs", "merged_small_logs"]
+    clusters = sorted(result.clusters, key=lambda cluster: cluster.logIds)
+    assert [cluster.clusterId for cluster in clusters] == [11111111111, 22222222222]
+    assert [cluster.logIds for cluster in clusters] == [[7001], [7002, 7003]]
+
+
+# noinspection PyUnresolvedReferences
+@mock.patch("opensearchpy.helpers.bulk")
 def test_find_clusters_reuses_cluster_of_similar_merged_logs(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: OpenSearch
 ) -> None:

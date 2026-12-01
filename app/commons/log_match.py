@@ -33,7 +33,7 @@ from collections import Counter
 from difflib import SequenceMatcher
 from typing import Optional
 
-from app.commons.model.test_item_index import LogData
+from app.commons.model.test_item_index import LogData, TestItemIndexData
 
 EXCEPTIONS_WEIGHT = 1.0
 MESSAGE_WEIGHT = 2.0
@@ -122,3 +122,21 @@ def log_match_score(request_log: LogData, found_log: LogData) -> float:
         return 0.0
     shared_words = len(set(_words(request_log.whole_message)) & set(_words(found_log.whole_message)))
     return math.sqrt(similarity) * shared_words / (shared_words + EVIDENCE_PSEUDO_COUNT)
+
+
+def item_match_score(request_item: TestItemIndexData, found_item: TestItemIndexData) -> int:
+    """Score how well a found Test Item matches a request one by the sum of `log_match_score` of all their log pairs.
+
+    Every request log is paired with every found log, so the score grows with the number of matching logs.
+
+    :param request_item: Request Test Item
+    :param found_item: Found Test Item
+    :return: The sum multiplied by 100 and rounded down
+    """
+    total = sum(
+        log_match_score(request_log, found_log)
+        for request_log in request_item.logs or []
+        for found_log in found_item.logs or []
+    )
+    # Rounding first keeps a float error, e.g. 0.57 * 100 == 56.99999999999999, from losing one point
+    return math.floor(round(total * 100, 6))

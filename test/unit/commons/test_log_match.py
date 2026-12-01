@@ -14,9 +14,9 @@
 
 import pytest
 
-from app.commons.log_match import MIN_SIMILARITY, log_match_score, log_similarity
+from app.commons.log_match import MIN_SIMILARITY, item_match_score, log_match_score, log_similarity
 from app.commons.model.launch_objects import Log
-from app.commons.model.test_item_index import LogData
+from app.commons.model.test_item_index import LogData, TestItemIndexData
 from app.commons.request_factory import _prepare_log_data
 
 POOL_FRAMES = [
@@ -105,3 +105,25 @@ def test_score_is_symmetric():
     reworded = error_log(POOL_EXCEPTION, POOL_MESSAGE.replace("loading", "fetching"), ORDER_FRAMES)
 
     assert log_match_score(POOL_LOG, reworded) == pytest.approx(log_match_score(reworded, POOL_LOG))
+
+
+def build_item(*logs: LogData) -> TestItemIndexData:
+    return TestItemIndexData(test_item_id="1", launch_id="1", logs=list(logs))
+
+
+ORDER_LOG = error_log(ORDER_EXCEPTION, ORDER_MESSAGE, ORDER_FRAMES)
+
+
+@pytest.mark.parametrize(
+    "request_logs, found_logs, expected_score",
+    [
+        pytest.param([POOL_LOG], [POOL_LOG], 89, id="one-pair-score-0.8913"),
+        pytest.param([POOL_LOG, ORDER_LOG], [POOL_LOG, ORDER_LOG], 177, id="two-matching-pairs-of-four"),
+        pytest.param([POOL_LOG], [ORDER_LOG], 0, id="unrelated-logs"),
+        pytest.param([], [POOL_LOG], 0, id="request-without-logs"),
+    ],
+)
+def test_item_match_score_sums_all_log_pairs(
+    request_logs: list[LogData], found_logs: list[LogData], expected_score: int
+):
+    assert item_match_score(build_item(*request_logs), build_item(*found_logs)) == expected_score

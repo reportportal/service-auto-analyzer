@@ -17,6 +17,7 @@ from time import monotonic
 from typing import Any, Optional
 
 from app.commons import logging, request_factory, similarity_calculator
+from app.commons.log_match import item_match_score
 from app.commons.model.db import Hit
 from app.commons.model.launch_objects import (
     AnalyzerConf,
@@ -374,7 +375,7 @@ class SuggestService:
                         relevantLogId=utils.extract_real_id(relevant_log.source.log_id),
                         isMergedLog=False,
                         matchScore=round(score * 100, 2),
-                        esScore=round(result.data.mrHit.score or 0.0, 2),
+                        esScore=item_match_score(request_item, result.data.mrHit.source),
                         esPosition=result.original_position,
                         modelFeatureNames=feature_names,
                         modelFeatureValues=feature_values,

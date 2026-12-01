@@ -25,9 +25,11 @@ LogDataT = TypeVar("LogDataT", bound=ClusterLogData, default=LogData)
 
 
 class InnerHit(BaseModel, Generic[S]):
-    """Typed representation of an OpenSearch search hit without inner hits, e.g. a found nested log."""
+    """Typed representation of an OpenSearch search hit without inner hits, e.g. a found nested log.
 
-    score: Optional[float] = Field(default=None, validation_alias=AliasChoices("score", "_score"))
+    The search engine score of a hit is not read: matches are scored by the analyzer, see `app.commons.log_match`.
+    """
+
     source: S = Field(validation_alias=AliasChoices("source", "_source"))
 
     @classmethod

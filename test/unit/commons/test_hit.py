@@ -63,7 +63,6 @@ def test_inner_hits_are_taken_out_of_opensearch_envelope():
     assert list(hit.inner_hits.keys()) == ["log_0", "log_1"]
     assert [type(log_hit) for log_hit in hit.inner_hits["log_0"]] == [InnerHit[LogData], InnerHit[LogData]]
     assert [log_hit.source.log_id for log_hit in hit.inner_hits["log_0"]] == ["10", "11"]
-    assert [log_hit.score for log_hit in hit.inner_hits["log_0"]] == [2.0, 1.0]
     assert hit.inner_hits["log_1"] == []
 
 
@@ -71,7 +70,6 @@ def test_hit_without_inner_hits_has_none():
     hit = Hit[TestItemIndexData].from_dict({"_id": "1", "_score": 5.0, "_source": TEST_ITEM_SOURCE})
 
     assert hit.inner_hits is None
-    assert hit.score == 5.0
     assert hit.source.test_item_id == "1"
 
 

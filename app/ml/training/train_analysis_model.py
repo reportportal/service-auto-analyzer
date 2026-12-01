@@ -67,7 +67,6 @@ SMOTE_PROPORTION = 0.4
 MIN_POSITIVE_CASES_FOR_SMOTE = 5
 MIN_P_VALUE = 0.05
 METRIC = "F1"
-SYNTHETIC_HIT_SCORE = 0.0001
 
 ITEM_FIELDS_TO_RETRIEVE = [
     "test_item_id",
@@ -285,9 +284,7 @@ def build_history_negative_hits(
     """
     base_id = safe_int(request_item.test_item_id)
     inner_hits = {
-        get_log_inner_hits_name(log_index): {
-            "hits": {"hits": [{"_id": log.log_id, "_score": SYNTHETIC_HIT_SCORE, "_source": log.model_dump()}]}
-        }
+        get_log_inner_hits_name(log_index): {"hits": {"hits": [{"_id": log.log_id, "_source": log.model_dump()}]}}
         for log_index, log in enumerate(request_item.logs or [])
     }
     synthetic_hits: list[Hit[TestItemIndexData]] = []
@@ -305,7 +302,6 @@ def build_history_negative_hits(
             Hit[TestItemIndexData].from_dict(
                 {
                     "_id": synthetic_test_item_id,
-                    "_score": SYNTHETIC_HIT_SCORE,
                     "_source": synthetic_item,
                     "inner_hits": inner_hits,
                 }
@@ -377,7 +373,7 @@ def build_negative_hits(
         return []
     items = [item for item in negative_items if normalize_issue_type(item.issue_type) not in found_issue_types]
     return [
-        Hit[TestItemIndexData].from_dict({"_id": item.test_item_id, "_score": SYNTHETIC_HIT_SCORE, "_source": item})
+        Hit[TestItemIndexData].from_dict({"_id": item.test_item_id, "_source": item})
         for item in items[:negatives_number]
     ]
 

@@ -190,3 +190,4 @@ def test_suggestions_are_made_by_similar_found_items():
     assert len(boosting_model.predict.call_args.args[0]) == 1
     assert [result.relevantItem for result in results] == [3]
     assert [result.relevantLogId for result in results] == [30]
+    assert [result.esScore for result in results] == [79.0], "the Test Item match score, not the search score"

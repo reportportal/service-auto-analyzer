@@ -227,7 +227,7 @@ def test_train_uses_os_client_and_issue_history(model_type: ModelType) -> None:
     os_client.msearch_grouped.assert_called_once()
     project_id, queries, hit_type = os_client.msearch_grouped.call_args_list[0][0]
     assert project_id == 123
-    assert hit_type is Hit[TestItemIndexData], "found Test Items should hold single logs in inner hits"
+    assert hit_type is None, "found Test Items should hold single logs in inner hits, the default type"
     assert len(queries) == 8, "multi search should have a header and a body for each of 4 Test Items"
     assert queries[0::2] == [{}] * 4
     item_query = queries[1]["query"]["function_score"]["query"]["bool"]

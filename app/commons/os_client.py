@@ -19,7 +19,7 @@ import traceback
 from datetime import datetime, timezone
 from logging import DEBUG
 from time import monotonic
-from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, overload
+from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
 
 import opensearchpy.helpers
 import urllib3
@@ -642,25 +642,12 @@ class OsClient:
         except Exception as err:
             LOGGER.exception("Error in search", exc_info=err)
 
-    @overload
-    def msearch_grouped(
-        self, project_id: str | int, queries: Iterable[dict[str, Any]]
-    ) -> Iterator[list[Hit[TestItemIndexData]]]: ...
-
-    @overload
     def msearch_grouped(
         self,
         project_id: str | int,
         queries: Iterable[dict[str, Any]],
-        hit_type: type[Hit[TestItemIndexData, LogDataT]],
-    ) -> Iterator[list[Hit[TestItemIndexData, LogDataT]]]: ...
-
-    def msearch_grouped(
-        self,
-        project_id: str | int,
-        queries: Iterable[dict[str, Any]],
-        hit_type: type[Hit[TestItemIndexData, Any]] = Hit[TestItemIndexData],
-    ) -> Iterator[list[Hit[TestItemIndexData, Any]]]:
+        hit_type: Optional[type[Hit[TestItemIndexData, LogDataT]]] = None,
+    ) -> Iterator[list[Hit[TestItemIndexData, LogDataT]]]:
         """Execute several search operations at once, yielding each query's hits separately.
 
         One group is yielded per response, in submission order, so a caller matches a group to the
@@ -673,6 +660,7 @@ class OsClient:
         :param hit_type: Type of hits to build, it sets the type of logs in inner hits, `LogData` by default
         :return: Iterator of hit lists, one per submitted query, in submission order
         """
+        hit_builder = hit_type or Hit[TestItemIndexData]
         index_name = get_test_item_index_name(project_id, self.app_config.esProjectIndexPrefix)
         if not self._ensure_index_checked(index_name):
             return
@@ -701,9 +689,9 @@ class OsClient:
                         index_name,
                         error,
                     )
-                    group: list[Hit[TestItemIndexData, Any]] = []
+                    group: list[Hit[TestItemIndexData, LogDataT]] = []
                 else:
-                    group = [hit_type.from_dict(hit) for hit in res.get("hits", {}).get("hits", [])]
+                    group = [hit_builder.from_dict(hit) for hit in res.get("hits", {}).get("hits", [])]
             except Exception as err:
                 LOGGER.exception(
                     "Unable to read response %d of %d in the msearch to '%s'",
@@ -717,27 +705,13 @@ class OsClient:
                 LOGGER.debug(f"Queries result group: {to_json_list(group)}")
             yield group
 
-    @overload
-    def msearch_batched(
-        self, project_id: str | int, queries: Sequence[dict[str, Any]], batch_size: int
-    ) -> Iterator[list[Hit[TestItemIndexData]]]: ...
-
-    @overload
     def msearch_batched(
         self,
         project_id: str | int,
         queries: Sequence[dict[str, Any]],
         batch_size: int,
-        hit_type: type[Hit[TestItemIndexData, LogDataT]],
-    ) -> Iterator[list[Hit[TestItemIndexData, LogDataT]]]: ...
-
-    def msearch_batched(
-        self,
-        project_id: str | int,
-        queries: Sequence[dict[str, Any]],
-        batch_size: int,
-        hit_type: type[Hit[TestItemIndexData, Any]] = Hit[TestItemIndexData],
-    ) -> Iterator[list[Hit[TestItemIndexData, Any]]]:
+        hit_type: Optional[type[Hit[TestItemIndexData, LogDataT]]] = None,
+    ) -> Iterator[list[Hit[TestItemIndexData, LogDataT]]]:
         """Execute independent search queries in batches of multi searches, yielding each query's hits separately.
 
         One multi search takes up to `batch_size` queries, so the request count is proportional to the query count

@@ -222,8 +222,15 @@ class SuggestService:
     def _prepare_request_data(self, test_item_info: TestItemInfo) -> tuple[Optional[TestItemIndexData], int]:
         """Prepare request Test Item for suggestion search.
 
-        For normal case: builds a Launch and calls prepare_test_items. For cluster case: queries OpenSearch for the
-        test item in the cluster and uses it with identity fields cleared.
+        ReportPortal has two suggestion modes, and this method prepares the request Test Item for each of them:
+
+        * Test Item mode (``clusterId == 0``): suggestions are requested for a concrete Test Item, whose logs come in
+          the request. A Launch is built from the request and passed to ``prepare_test_items``.
+        * Cluster mode (``clusterId != 0``): suggestions are requested for a whole cluster of a Launch (a "Unique
+          Error"). The request does not point to a Test Item whose logs can be searched by, so OpenSearch is queried
+          for a Test Item of the Launch which has a log in the cluster. All Test Items of a cluster share the same
+          error, so any of them can represent it. Its identity fields are cleared to prevent boosting the history of
+          this particular Test Item, so suggestions depend only on the error logs.
 
         :param test_item_info: The test item to prepare data for
         :return: Tuple of (request Test Item or None if there are no logs to search by, test_item_id_for_suggest)

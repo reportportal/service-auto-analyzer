@@ -279,6 +279,18 @@ def test_add_start_time_decay():
     assert function_score["functions"][0]["exp"]["start_time"]["origin"] == "2026-01-01 00:00:00"
     assert decayed["_source"] == query["_source"]
     assert decayed["size"] == query["size"]
+    assert decayed["sort"] == query["sort"]
+    assert function_score["functions"][1] == {"script_score": {"script": {"source": "0.6"}}}
+
+
+def test_add_start_time_decay_with_custom_multiplier_and_no_sort():
+    query = {"size": 10, "query": {"bool": {"filter": []}}}
+
+    decayed = add_start_time_decay(query, "2026-01-01 00:00:00", 0.95, 0.2)
+
+    assert "sort" not in decayed
+    assert "_source" not in decayed
+    assert decayed["query"]["function_score"]["functions"][1] == {"script_score": {"script": {"source": "0.2"}}}
 
 
 def build_error_log(log_id: str, exception: str, message: str, frames: list[str]) -> LogData:

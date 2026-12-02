@@ -429,19 +429,27 @@ def add_constraints_for_launches_into_query_suggest(
     return query
 
 
-def add_start_time_decay(main_query: dict[str, Any], start_time: Optional[str], decay: float) -> dict[str, Any]:
+DEFAULT_MIN_TIME_DECAY_MULTIPLIER = 0.6
+
+
+def add_start_time_decay(
+    main_query: dict[str, Any],
+    start_time: Optional[str],
+    decay: float,
+    min_multiplier: float = DEFAULT_MIN_TIME_DECAY_MULTIPLIER,
+) -> dict[str, Any]:
     """Wrap the query into a function score which decreases scores of Test Items started far from the given time.
 
     :param main_query: Query to wrap
     :param start_time: Start time of the request Test Item, the query is returned as is if empty
     :param decay: Decay rate per 7 days
+    :param min_multiplier: The lowest score multiplier, the decay of old Test Items does not go below it
     :return: Wrapped query
     """
     if not start_time:
         return main_query
     result: dict[str, Any] = {
         "size": main_query["size"],
-        "sort": main_query["sort"],
         "track_total_hits": False,
         "query": {
             "function_score": {
@@ -457,13 +465,15 @@ def add_start_time_decay(main_query: dict[str, Any], start_time: Optional[str], 
                             }
                         }
                     },
-                    {"script_score": {"script": {"source": "0.6"}}},
+                    {"script_score": {"script": {"source": str(min_multiplier)}}},
                 ],
                 "score_mode": "max",
                 "boost_mode": "multiply",
             }
         },
     }
+    if "sort" in main_query:
+        result["sort"] = main_query["sort"]
     if "_source" in main_query:
         result["_source"] = main_query["_source"]
     return result

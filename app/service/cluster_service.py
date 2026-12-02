@@ -43,7 +43,12 @@ from app.commons.model.test_item_index import (
 )
 from app.commons.os_client import OsClient
 from app.commons.prepared_log import PreparedLogMessageClustering
-from app.commons.query_builder import BOOST_NEUTRAL, build_more_like_this_query, build_status_codes_exact_query
+from app.commons.query_builder import (
+    BOOST_NEUTRAL,
+    add_start_time_decay,
+    build_more_like_this_query,
+    build_status_codes_exact_query,
+)
 from app.utils import text_processing, utils
 
 LOGGER = logging.getLogger("analyzerApp.clusterService")
@@ -52,6 +57,8 @@ LOGGER = logging.getLogger("analyzerApp.clusterService")
 # `LogData` has `log_id`, `MergedLogData` has `log_ids`
 ClusterHit = Hit[TestItemIndexData, LogData | MergedLogData]
 
+# Clustering penalizes old Test Items harder than analysis does
+CLUSTER_MIN_TIME_DECAY_MULTIPLIER = 0.2
 LOGS_PATH = "logs"
 MERGED_LOGS_PATH = "merged_small_logs"
 CLUSTER_LOG_FIELDS = [
@@ -434,32 +441,6 @@ class ClusterService:
         self.search_cfg = search_cfg
         self.os_client = os_client or OsClient(app_config=self.app_config)
 
-    def _get_query_with_start_time_decay(self, main_query: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "_source": main_query["_source"],
-            "size": main_query["size"],
-            "query": {
-                "function_score": {
-                    "query": main_query["query"],
-                    "functions": [
-                        {
-                            "exp": {
-                                "start_time": {
-                                    "origin": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                                    "scale": "7d",
-                                    "offset": "1d",
-                                    "decay": self.search_cfg.TimeWeightDecay,
-                                }
-                            }
-                        },
-                        {"script_score": {"script": {"source": "0.2"}}},
-                    ],
-                    "score_mode": "max",
-                    "boost_mode": "multiply",
-                }
-            },
-        }
-
     def _build_search_similar_items_query(
         self,
         queried_log: Log,
@@ -541,7 +522,12 @@ class ClusterService:
         else:
             query["query"]["bool"]["must_not"].append({"term": {"launch_id": launch_info.launch.launchId}})
         query["query"]["bool"]["should"].append({"term": {"launch_name": launch_info.launch.launchName}})
-        return self._get_query_with_start_time_decay(query)
+        return add_start_time_decay(
+            query,
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            self.search_cfg.TimeWeightDecay,
+            CLUSTER_MIN_TIME_DECAY_MULTIPLIER,
+        )
 
     def _collect_similar_logs(
         self, log: Log, launch_info: LaunchInfoForClustering, hits: list[ClusterHit]

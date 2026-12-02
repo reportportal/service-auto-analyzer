@@ -21,18 +21,40 @@ the request logs by the inner hits name.
 """
 
 from abc import ABCMeta, abstractmethod
-from typing import Any, Optional
+from datetime import datetime
+from typing import Any, Iterable, Optional
 
 from app.commons.log_match import log_match_score
+from app.commons.model.clustering import ClusterLog, LaunchInfoForClustering
 from app.commons.model.db import Hit, InnerHit
-from app.commons.model.launch_objects import Launch, SearchConfig, TestItemInfo
+from app.commons.model.launch_objects import (
+    Launch,
+    SearchConfig,
+    SearchLogs,
+    TestItemInfo,
+)
 from app.commons.model.test_item_index import LogData, TestItemIndexData
+from app.utils import text_processing
 
 LOGS_FOUND_EXCEPTIONS_FIELD = "logs.found_exceptions"
 
 POTENTIAL_STATUS_CODES_FIELD = "logs.potential_status_codes"
 
 ERROR_HASH_FIELD = "error_hash"
+
+LOGS_PATH = "logs"
+MERGED_LOGS_PATH = "merged_small_logs"
+CLUSTER_LOG_FIELDS = [
+    "whole_message",
+    "cluster_id",
+    "cluster_message",
+    "cluster_with_numbers",
+    "found_exceptions",
+    "potential_status_codes",
+    "log_level",
+]
+# Clustering penalizes old Test Items harder than analysis does
+CLUSTER_MIN_TIME_DECAY_MULTIPLIER = 0.2
 
 LOG_INNER_HITS_PREFIX = "log_"
 INNER_HITS_SIZE = 3
@@ -731,3 +753,232 @@ class ErrorHashQueryBuilder:
             },
         }
         return add_constraints_for_launches_into_query(query, launch, self.launch_boost)
+
+
+def build_issue_history_query(size: int, fields_to_retrieve: list[str]) -> dict[str, Any]:
+    """Build a query to find all Test Items, which have issue history, for model training.
+
+    :param size: Page size of the scroll
+    :param fields_to_retrieve: Test Item fields to return
+    :return: OpenSearch query
+    """
+    return {
+        "_source": fields_to_retrieve,
+        "size": size,
+        "query": {
+            "nested": {
+                "path": "issue_history",
+                "query": {"exists": {"field": "issue_history.issue_type"}},
+            }
+        },
+    }
+
+
+def build_items_by_issue_types_query(issue_types: Iterable[str], size: int) -> dict[str, Any]:
+    """Build a query to find Test Items of any of the given base issue types, newest first.
+
+    :param issue_types: Base issue types, e.g. "pb", "ab", a Test Item matches if its issue type starts with one
+    :param size: Page size of the scroll
+    :return: OpenSearch query
+    """
+    issue_type_filters = [
+        {"wildcard": {"issue_type": {"value": f"{issue_type}*", "case_insensitive": True}}}
+        for issue_type in issue_types
+    ]
+    return {
+        "sort": {"start_time": "desc"},
+        "size": size,
+        "query": {"bool": {"filter": [{"bool": {"should": issue_type_filters}}]}},
+        "_source": ["launch_id", "test_item_id", "logs", "issue_type"],
+    }
+
+
+def build_cluster_item_query(launch_id: int | str, cluster_id: int | str) -> dict[str, Any]:
+    """Build a query to find one analyzed Test Item of the launch, which has a log in the given cluster.
+
+    :param launch_id: The launch identifier
+    :param cluster_id: The cluster identifier
+    :return: OpenSearch query
+    """
+    return {
+        "_source": TEST_ITEM_SOURCE_FIELDS + ["logs"],
+        "size": 1,
+        "query": {
+            "bool": {
+                "must": [
+                    {"term": {"launch_id": str(launch_id)}},
+                    {
+                        "nested": {
+                            "path": "logs",
+                            "query": {"term": {"logs.cluster_id": str(cluster_id)}},
+                        }
+                    },
+                ],
+                "filter": [
+                    {"exists": {"field": "issue_type"}},
+                ],
+            }
+        },
+    }
+
+
+def build_search_logs_query(
+    search_req: SearchLogs, log_messages: list[str], size: int, search_cfg: SearchConfig
+) -> dict[str, Any]:
+    """Build a query to find "To Investigate" Test Items of the given launches with logs similar to the given ones.
+
+    :param search_req: Search request
+    :param log_messages: Prepared log messages to search by
+    :param size: Page size of the scroll
+    :param search_cfg: Search configuration
+    :return: OpenSearch query
+    """
+    min_should_match = text_processing.prepare_es_min_should_match(
+        search_req.analyzerConfig.searchLogsMinShouldMatch / 100
+    )
+    nested_should = [
+        build_more_like_this_query(
+            min_should_match,
+            message,
+            field_name="logs.message",
+            boost=BOOST_NEUTRAL,
+            max_query_terms=search_cfg.MaxQueryTerms,
+        )
+        for message in log_messages
+    ]
+
+    query: dict[str, Any] = {
+        "size": size,
+        "query": {
+            "bool": {
+                "filter": [
+                    {"exists": {"field": "issue_type"}},
+                    {"terms": {"launch_id": search_req.filteredLaunchIds}},
+                ],
+                "must_not": [{"term": {"test_item_id": str(search_req.itemId)}}],
+                "must": [
+                    {
+                        "bool": {
+                            "should": [
+                                {"wildcard": {"issue_type": {"value": "ti*", "case_insensitive": True}}},
+                            ]
+                        }
+                    },
+                    {
+                        "nested": {
+                            "path": "logs",
+                            "score_mode": search_req.analyzerConfig.searchScoreMode,
+                            "query": {
+                                "bool": {
+                                    "filter": [
+                                        {
+                                            "range": {
+                                                "logs.log_level": {"gte": search_req.analyzerConfig.minimumLogLevel}
+                                            }
+                                        }
+                                    ],
+                                    "should": nested_should,
+                                }
+                            },
+                        }
+                    },
+                ],
+            }
+        },
+    }
+
+    append_aa_ma_boosts(query, search_cfg)
+    return query
+
+
+def build_cluster_similar_items_query(
+    queried_log: ClusterLog,
+    launch_info: LaunchInfoForClustering,
+    search_cfg: SearchConfig,
+    min_should_match: str = "95%",
+) -> dict[str, Any]:
+    """Build a query to find Test Items with logs, which can join the cluster of the given log.
+
+    Merged log entries are searched among merged log entries only, and single log entries among single ones.
+
+    :param queried_log: Log of the launch, which is the first one in its cluster
+    :param launch_info: Clustering request
+    :param search_cfg: Search configuration
+    :param min_should_match: Minimum should match value of the message "more like this" clause
+    :return: OpenSearch query
+    """
+    path = MERGED_LOGS_PATH if queried_log.merged else LOGS_PATH
+    log_id_field = "log_ids" if queried_log.merged else "log_id"
+    nested_must = [
+        build_more_like_this_query(
+            min_should_match,
+            queried_log.message,
+            field_name=f"{path}.whole_message",
+            boost=BOOST_NEUTRAL,
+            max_query_terms=search_cfg.MaxQueryTerms,
+        )
+    ]
+    found_exceptions = queried_log.data.found_exceptions
+    if found_exceptions and found_exceptions.strip():
+        nested_must.append(
+            build_more_like_this_query(
+                "1",
+                found_exceptions,
+                field_name=f"{path}.found_exceptions",
+                boost=BOOST_NEUTRAL,
+                override_min_should_match="1",
+                max_query_terms=search_cfg.MaxQueryTerms,
+            )
+        )
+    # Clustering requires the same codes in the same order, so the exact sequence is matched.
+    status_codes_query = build_status_codes_exact_query(
+        queried_log.data.potential_status_codes or "", field_name=f"{path}.potential_status_codes"
+    )
+    if status_codes_query:
+        nested_must.append(status_codes_query)
+
+    nested_query = {
+        "nested": {
+            "path": path,
+            "score_mode": "max",
+            "query": {
+                "bool": {
+                    "filter": [
+                        {"range": {f"{path}.log_level": {"gte": launch_info.launch.analyzerConfig.minimumLogLevel}}},
+                        {"term": {f"{path}.cluster_with_numbers": not launch_info.cleanNumbers}},
+                    ],
+                    "must": [{"wildcard": {f"{path}.cluster_message": "*"}}, *nested_must],
+                }
+            },
+            "inner_hits": {
+                "size": 5,
+                "_source": [f"{path}.{field}" for field in [log_id_field, *CLUSTER_LOG_FIELDS]],
+            },
+        }
+    }
+
+    must_not: list[dict[str, Any]] = [{"term": {"test_item_id": queried_log.test_item_id}}]
+    should: list[dict[str, Any]] = []
+    if launch_info.forUpdate:
+        should.append({"term": {"launch_id": launch_info.launch.launchId}})
+    else:
+        must_not.append({"term": {"launch_id": launch_info.launch.launchId}})
+    should.append({"term": {"launch_name": launch_info.launch.launchName}})
+    query: dict[str, Any] = {
+        "_source": ["launch_id", "launch_name", "test_item_id"],
+        "size": 10,
+        "query": {
+            "bool": {
+                "filter": [{"exists": {"field": "issue_type"}}],
+                "must_not": must_not,
+                "should": should,
+                "must": [nested_query],
+            }
+        },
+    }
+    return add_start_time_decay(
+        query,
+        datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        search_cfg.TimeWeightDecay,
+        CLUSTER_MIN_TIME_DECAY_MULTIPLIER,
+    )

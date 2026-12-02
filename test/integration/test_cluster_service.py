@@ -20,7 +20,8 @@ import pytest
 from opensearchpy import OpenSearch
 from opensearchpy.client import IndicesClient
 
-from app.commons.model.launch_objects import ClusterResult, Launch, LaunchInfoForClustering, Log, TestItem
+from app.commons.model.clustering import ClusterResult, LaunchInfoForClustering
+from app.commons.model.launch_objects import Launch, Log, TestItem
 from app.commons.os_client import OsClient
 from app.service.cluster_service import ClusterService
 from app.utils.file_utils import read_json_file

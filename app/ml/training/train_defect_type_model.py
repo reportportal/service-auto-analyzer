@@ -30,6 +30,7 @@ from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
 from app.commons.os_client import OsClient
+from app.commons.query_builder import build_issue_history_query
 from app.ml.models import CustomDefectTypeModel, DefectTypeModel
 from app.ml.models.defect_type_model import DATA_FIELD
 from app.ml.training import (
@@ -38,7 +39,6 @@ from app.ml.training import (
     TRAIN_DATA_RANDOM_STATES,
     TrainingEntry,
     balance_data,
-    build_issue_history_query,
     select_history_negative_types,
     validate_proportions,
 )

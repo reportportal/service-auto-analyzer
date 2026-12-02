@@ -41,6 +41,7 @@ from app.commons.query_builder import (
     add_launch_name_and_id_boost,
     add_launch_name_boost,
     add_start_time_decay,
+    build_issue_history_query,
     get_log_inner_hits_name,
 )
 from app.ml.boosting_featurizer import BoostingFeaturizer
@@ -52,7 +53,6 @@ from app.ml.training import (
     NEGATIVE_RATIO_MIN,
     TRAIN_DATA_RANDOM_STATES,
     TrainingEntry,
-    build_issue_history_query,
     select_history_negative_types,
     validate_proportions,
 )

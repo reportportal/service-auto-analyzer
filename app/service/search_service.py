@@ -23,7 +23,7 @@ from app.commons.model.launch_objects import (
 )
 from app.commons.model.processing import Reply, to_json_list
 from app.commons.os_client import OsClient
-from app.commons.query_builder import BOOST_NEUTRAL, append_aa_ma_boosts, build_more_like_this_query
+from app.commons.query_builder import build_search_logs_query
 from app.utils import text_processing, utils
 
 LOGGER = logging.getLogger("analyzerApp.searchService")
@@ -69,57 +69,7 @@ class SearchService:
 
     def _build_search_query(self, search_req: SearchLogs, log_messages: list[str]) -> dict[str, Any]:
         """Build search query for Test Item-centric index."""
-        min_log_level = search_req.analyzerConfig.minimumLogLevel
-        min_should_match = text_processing.prepare_es_min_should_match(
-            search_req.analyzerConfig.searchLogsMinShouldMatch / 100
-        )
-        nested_should = [
-            build_more_like_this_query(
-                min_should_match,
-                message,
-                field_name="logs.message",
-                boost=BOOST_NEUTRAL,
-                max_query_terms=self.search_cfg.MaxQueryTerms,
-            )
-            for message in log_messages
-        ]
-
-        query: dict[str, Any] = {
-            "size": self.app_config.esChunkNumber,
-            "query": {
-                "bool": {
-                    "filter": [
-                        {"exists": {"field": "issue_type"}},
-                        {"terms": {"launch_id": search_req.filteredLaunchIds}},
-                    ],
-                    "must_not": [{"term": {"test_item_id": str(search_req.itemId)}}],
-                    "must": [
-                        {
-                            "bool": {
-                                "should": [
-                                    {"wildcard": {"issue_type": {"value": "ti*", "case_insensitive": True}}},
-                                ]
-                            }
-                        },
-                        {
-                            "nested": {
-                                "path": "logs",
-                                "score_mode": search_req.analyzerConfig.searchScoreMode,
-                                "query": {
-                                    "bool": {
-                                        "filter": [{"range": {"logs.log_level": {"gte": min_log_level}}}],
-                                        "should": nested_should,
-                                    }
-                                },
-                            }
-                        },
-                    ],
-                }
-            },
-        }
-
-        append_aa_ma_boosts(query, self.search_cfg)
-        return query
+        return build_search_logs_query(search_req, log_messages, self.app_config.esChunkNumber, self.search_cfg)
 
     def search_logs(self, search_req: SearchLogs) -> list[Reply]:
         """Search for logs similar to the given logs.

@@ -34,11 +34,11 @@ from app.commons.model_chooser import ModelChooser
 from app.commons.namespace_finder import NamespaceFinder
 from app.commons.os_client import OsClient
 from app.commons.query_builder import (
-    TEST_ITEM_SOURCE_FIELDS,
     SuggestQueryBuilder,
     add_constraints_for_launches_into_query_suggest,
     add_start_time_decay,
     best_log_match,
+    build_cluster_item_query,
 )
 from app.commons.similarity_filter import SimilarityFilter, choose_message_fields
 from app.ml.predictor import PREDICTION_CLASSES, PredictionResult
@@ -231,26 +231,7 @@ class SuggestService:
         test_item_id_for_suggest = test_item_info.testItemId
         if test_item_info.clusterId != 0:
             # Cluster case: find test item in cluster
-            query: dict[str, Any] = {
-                "_source": TEST_ITEM_SOURCE_FIELDS + ["logs"],
-                "size": 1,
-                "query": {
-                    "bool": {
-                        "must": [
-                            {"term": {"launch_id": str(test_item_info.launchId)}},
-                            {
-                                "nested": {
-                                    "path": "logs",
-                                    "query": {"term": {"logs.cluster_id": str(test_item_info.clusterId)}},
-                                }
-                            },
-                        ],
-                        "filter": [
-                            {"exists": {"field": "issue_type"}},
-                        ],
-                    }
-                },
-            }
+            query = build_cluster_item_query(test_item_info.launchId, test_item_info.clusterId)
             found_test_item: Optional[TestItemIndexData] = None
             # A plain search, not a scroll: only the first found Test Item is needed
             for hits in self.os_client.msearch_grouped(test_item_info.project, [{}, query]):

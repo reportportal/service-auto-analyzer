@@ -255,35 +255,12 @@ class DefectUpdate(BaseModel):
     itemsToUpdate: dict[int | str, str | ItemUpdate]
 
 
-class LaunchInfoForClustering(BaseModel):
-    launch: Launch
-    project: int
-    forUpdate: bool = False
-    numberOfLogLines: int
-    cleanNumbers: bool = False
-
-
 class AnalysisResult(BaseModel):
     """Analysis result object"""
 
     testItem: int
     issueType: str
     relevantItem: int
-
-
-class ClusterInfo(BaseModel):
-    clusterId: int
-    clusterMessage: str
-    logIds: list[int]
-    itemIds: list[int]
-
-
-class ClusterResult(BaseModel):
-    """Analysis result object"""
-
-    project: int
-    launchId: int
-    clusters: list[ClusterInfo]
 
 
 class SuggestAnalysisResult(BaseModel):

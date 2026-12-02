@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 from app.commons import logging, model_chooser
 from app.commons.model import launch_objects, ml
+from app.commons.model.clustering import LaunchInfoForClustering
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig, SuggestAnalysisResult
 from app.commons.model.processing import Reply, to_json_list
 from app.commons.os_client import OsClient
@@ -54,9 +55,9 @@ def prepare_search_logs(search_data: dict) -> launch_objects.SearchLogs:
     return launch_objects.SearchLogs(**search_data)
 
 
-def prepare_launch_info(launch_info: dict) -> launch_objects.LaunchInfoForClustering:
+def prepare_launch_info(launch_info: dict) -> LaunchInfoForClustering:
     """Function for deserializing search logs object"""
-    return launch_objects.LaunchInfoForClustering(**launch_info)
+    return LaunchInfoForClustering(**launch_info)
 
 
 def prepare_clean_index(clean_index: dict) -> launch_objects.DeleteLogsRequest:

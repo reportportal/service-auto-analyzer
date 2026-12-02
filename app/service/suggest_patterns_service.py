@@ -13,12 +13,13 @@
 #  limitations under the License.
 
 from time import monotonic
-from typing import Any, Iterable, Optional
+from typing import Optional
 
 from app.commons import logging
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig, SuggestPattern, SuggestPatternLabel
 from app.commons.model.processing import Reply
 from app.commons.os_client import OsClient
+from app.commons.query_builder import build_items_by_issue_types_query
 from app.utils import text_processing
 from app.utils.utils import ALL_BASE_ISSUE_TYPES
 
@@ -40,23 +41,6 @@ class SuggestPatternsService:
         self.app_config = app_config
         self.search_cfg = search_cfg
         self.os_client = os_client or OsClient(app_config=self.app_config)
-
-    def _build_query(self, labels: Iterable[str]) -> dict[str, Any]:
-        label_filters = [
-            {
-                "wildcard": {
-                    "issue_type": {"value": f"{label}*", "case_insensitive": True},
-                }
-            }
-            for label in labels
-        ]
-        query = {
-            "sort": {"start_time": "desc"},
-            "size": self.app_config.esChunkNumber,
-            "query": {"bool": {"filter": [{"bool": {"should": label_filters}}]}},
-            "_source": ["launch_id", "test_item_id", "logs", "issue_type"],
-        }
-        return query
 
     def _get_patterns_with_labels(
         self, exceptions_with_labels: dict[str, dict[str, int]]
@@ -99,7 +83,7 @@ class SuggestPatternsService:
         t_start = monotonic()
         exceptions_with_labels: dict[str, dict[str, int]] = {}
         all_exceptions = {}
-        query = self._build_query(ALL_BASE_ISSUE_TYPES)
+        query = build_items_by_issue_types_query(ALL_BASE_ISSUE_TYPES, self.app_config.esChunkNumber)
         for hit in self.os_client.search(project_id, query):
             issue_type = (hit.source.issue_type or "").strip()
             if not issue_type:

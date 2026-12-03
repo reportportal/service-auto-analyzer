@@ -19,7 +19,7 @@ import pytest
 from app.commons.model.db import Hit
 from app.commons.model.launch_objects import AnalyzerConf, Launch
 from app.commons.model.test_item_index import LogData, TestItemIndexData
-from app.commons.query_builder import (
+from app.db.query_builder import (
     INNER_HITS_SIZE,
     MIN_TERMS_PER_LOG,
     AutoAnalysisQueryBuilder,

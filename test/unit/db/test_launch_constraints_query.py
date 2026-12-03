@@ -16,7 +16,7 @@ from unittest import mock
 
 import pytest
 
-from app.commons.query_builder import (
+from app.db.query_builder import (
     add_constraints_for_launches_into_query,
     add_constraints_for_launches_into_query_suggest,
 )

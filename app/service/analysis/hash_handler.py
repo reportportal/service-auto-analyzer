@@ -19,11 +19,11 @@ from time import monotonic
 from typing import Optional
 
 from app.commons import logging
-from app.commons.db_access import DbAccess
 from app.commons.model.db import Hit
 from app.commons.model.handler import AnalysisContext, AnalysisHandler, HandlerResult
 from app.commons.model.launch_objects import AnalysisResult, Launch, SearchConfig
 from app.commons.model.test_item_index import TestItemIndexData
+from app.db.db_access import DbAccess
 from app.utils import utils
 
 LOGGER = logging.getLogger("analyzerApp.hashHandler")

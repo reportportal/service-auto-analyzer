@@ -17,10 +17,10 @@ from time import monotonic
 from typing import Optional
 
 from app.commons import logging, trigger_manager
-from app.commons.db_access import DbAccess
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.ml import TrainInfo
 from app.commons.model_chooser import ModelChooser
+from app.db.db_access import DbAccess
 
 LOGGER = logging.getLogger("analyzerApp.retrainingService")
 

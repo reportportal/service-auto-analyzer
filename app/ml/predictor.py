@@ -22,7 +22,7 @@ from app.commons.model.launch_objects import RelevantItem
 from app.commons.model.ml import ModelType
 from app.commons.model.test_item_index import LogData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
-from app.commons.query_builder import extract_log_matches
+from app.db.query_builder import extract_log_matches
 from app.ml.boosting_featurizer import BoostingFeaturizer
 from app.ml.models import BoostingDecisionMaker, DefectTypeModel
 from app.ml.suggest_boosting_featurizer import SuggestBoostingFeaturizer

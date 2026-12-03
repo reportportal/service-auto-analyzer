@@ -26,14 +26,14 @@ from imblearn.over_sampling import BorderlineSMOTE
 from sklearn.model_selection import train_test_split
 
 from app.commons import logging, namespace_finder, object_saving
-from app.commons.db_access import DbAccess
 from app.commons.model.db import Hit
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import TestItemIndexData
 from app.commons.model_chooser import ModelChooser
-from app.commons.os_db_access import OsDbAccess
-from app.commons.query_builder import TEST_ITEM_SOURCE_FIELDS, get_log_inner_hits_name
+from app.db.db_access import DbAccess
+from app.db.os_db_access import OsDbAccess
+from app.db.query_builder import TEST_ITEM_SOURCE_FIELDS, get_log_inner_hits_name
 from app.ml.boosting_featurizer import BoostingFeaturizer
 from app.ml.models import BoostingDecisionMaker, CustomBoostingDecisionMaker, DefectTypeModel
 from app.ml.suggest_boosting_featurizer import SuggestBoostingFeaturizer

@@ -23,7 +23,7 @@ Similarity searches return `Hit` objects. Their contract, which every implementa
 * Found Test Items come in relevance order, best first; equally relevant ones newest first. Callers rely on the order,
   not on scores, which are not returned.
 * Logs of a found Test Item matched to the request log at position `i` in `TestItemIndexData.logs` are put into inner
-  hits named `log_{i}`, best matching first, see `app.commons.query_builder.get_log_inner_hits_name`.
+  hits named `log_{i}`, best matching first, see `app.db.query_builder.get_log_inner_hits_name`.
 * Logs found for clustering are put into inner hits named by the log path: `logs` for single log entries and
   `merged_small_logs` for merged ones.
 

@@ -16,10 +16,10 @@ from unittest import mock
 
 import pytest
 
-from app.commons.db_access import DbAccess
 from app.commons.model.db import Hit
 from app.commons.model.launch_objects import AnalyzerConf, SearchLogInfo, SearchLogs
 from app.commons.model.test_item_index import LogData, TestItemIndexData
+from app.db.db_access import DbAccess
 from app.service.search_service import SearchService
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
 from test.replies import reply_models

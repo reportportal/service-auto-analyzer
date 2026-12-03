@@ -21,7 +21,7 @@ from app.commons.model.db import Hit
 from app.commons.model.launch_objects import RelevantItem
 from app.commons.model.ml import ModelType
 from app.commons.model.test_item_index import LogData, TestItemIndexData
-from app.commons.query_builder import get_log_inner_hits_name
+from app.db.query_builder import get_log_inner_hits_name
 from app.ml.boosting_featurizer import BoostingFeaturizer
 from app.ml.predictor import (
     PREDICTION_CLASSES,

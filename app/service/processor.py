@@ -17,12 +17,12 @@ import time
 from typing import Any, Optional
 
 from app.commons import logging, model_chooser
-from app.commons.db_access import DbAccess
 from app.commons.model import launch_objects, ml
 from app.commons.model.clustering import LaunchInfoForClustering
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig, SuggestAnalysisResult
 from app.commons.model.processing import Reply, to_json_list
-from app.commons.os_db_access import OsDbAccess
+from app.db.db_access import DbAccess
+from app.db.os_db_access import OsDbAccess
 from app.service.auto_analyzer_service import AutoAnalyzerService
 from app.service.clean_index_service import CleanIndexService
 from app.service.cluster_service import ClusterService

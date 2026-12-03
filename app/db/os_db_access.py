@@ -16,7 +16,6 @@
 
 from typing import Any, Iterable, Iterator, Optional, Sequence
 
-from app.commons.db_access import ClusterHit, DbAccess
 from app.commons.model.clustering import ClusterLog, LaunchInfoForClustering
 from app.commons.model.db import Hit
 from app.commons.model.launch_objects import (
@@ -35,8 +34,9 @@ from app.commons.model.test_item_index import (
     TestItemHistoryData,
     TestItemIndexData,
 )
-from app.commons.os_client import OsClient
-from app.commons.query_builder import (
+from app.db.db_access import ClusterHit, DbAccess
+from app.db.os_client import OsClient
+from app.db.query_builder import (
     DEFAULT_ITEM_QUERY_SIZE,
     AutoAnalysisQueryBuilder,
     ErrorHashQueryBuilder,

@@ -24,8 +24,8 @@ from typing import Collection, Optional
 
 from app.commons.model.db import Hit, InnerHit
 from app.commons.model.test_item_index import LogData, TestItemIndexData
-from app.commons.query_builder import parse_log_inner_hits_name
 from app.commons.similarity_calculator import SimilarityCalculator
+from app.db.query_builder import parse_log_inner_hits_name
 
 UNSHORTENED_MESSAGE_FIELDS = [
     "detected_message_extended",

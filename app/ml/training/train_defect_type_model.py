@@ -25,12 +25,12 @@ import scipy.stats as stats
 from sklearn.model_selection import train_test_split
 
 from app.commons import logging, object_saving
-from app.commons.db_access import DbAccess
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
-from app.commons.os_db_access import OsDbAccess
+from app.db.db_access import DbAccess
+from app.db.os_db_access import OsDbAccess
 from app.ml.models import CustomDefectTypeModel, DefectTypeModel
 from app.ml.models.defect_type_model import DATA_FIELD
 from app.ml.training import (

@@ -6,8 +6,8 @@ from opensearchpy import OpenSearch
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemHistoryData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
-from app.commons.os_client import OsClient, get_test_item_index_name
-from app.commons.os_db_access import OsDbAccess
+from app.db.os_client import OsClient, get_test_item_index_name
+from app.db.os_db_access import OsDbAccess
 from app.ml.training.train_defect_type_model import DefectTypeModelTraining
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
 

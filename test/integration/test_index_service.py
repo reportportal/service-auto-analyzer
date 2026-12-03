@@ -2,11 +2,11 @@ import datetime
 import json
 from unittest import mock
 
-from app.commons.db_access import DbAccess
 from app.commons.model.launch_objects import AnalyzerConf, BulkResponse, DefectUpdate, Launch
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.processing import Reply, ReplyType
 from app.commons.model.test_item_index import TestItemHistoryData, TestItemIndexData
+from app.db.db_access import DbAccess
 from app.service.index_service import IndexService
 from test import APP_CONFIG
 

@@ -18,7 +18,6 @@ from time import monotonic
 from typing import Any, Optional
 
 from app.commons import logging
-from app.commons.db_access import DbAccess
 from app.commons.model.db import Hit
 from app.commons.model.handler import AnalysisContext, AnalysisHandler, HandlerResult
 from app.commons.model.launch_objects import (
@@ -33,6 +32,7 @@ from app.commons.model.test_item_index import TestItemIndexData
 from app.commons.model_chooser import ModelChooser
 from app.commons.namespace_finder import NamespaceFinder
 from app.commons.similarity_filter import SimilarityFilter, choose_message_fields
+from app.db.db_access import DbAccess
 from app.ml.predictor import AutoAnalysisPredictor, PredictionResult
 from app.utils import utils
 

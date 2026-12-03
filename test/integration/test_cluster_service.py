@@ -22,8 +22,8 @@ from opensearchpy.client import IndicesClient
 
 from app.commons.model.clustering import ClusterResult, LaunchInfoForClustering
 from app.commons.model.launch_objects import Launch, Log, TestItem
-from app.commons.os_client import OsClient
-from app.commons.os_db_access import OsDbAccess
+from app.db.os_client import OsClient
+from app.db.os_db_access import OsDbAccess
 from app.service.cluster_service import ClusterService
 from app.utils.file_utils import read_json_file
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG

@@ -16,9 +16,9 @@ from unittest import mock
 
 import pytest
 
-from app.commons.db_access import DbAccess
 from app.commons.model.launch_objects import SuggestPattern
 from app.commons.model.test_item_index import LogData, TestItemIndexData
+from app.db.db_access import DbAccess
 from app.service.suggest_patterns_service import SuggestPatternsService
 from app.utils.file_utils import read_json_file
 from app.utils.utils import ALL_BASE_ISSUE_TYPES

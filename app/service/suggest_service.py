@@ -17,7 +17,6 @@ from time import monotonic
 from typing import Optional
 
 from app.commons import logging, request_factory, similarity_calculator
-from app.commons.db_access import DbAccess
 from app.commons.log_match import item_match_score
 from app.commons.model.db import Hit
 from app.commons.model.launch_objects import (
@@ -33,9 +32,10 @@ from app.commons.model.processing import Reply, to_json_list
 from app.commons.model.test_item_index import TestItemIndexData
 from app.commons.model_chooser import ModelChooser
 from app.commons.namespace_finder import NamespaceFinder
-from app.commons.os_db_access import OsDbAccess
-from app.commons.query_builder import best_log_match
 from app.commons.similarity_filter import SimilarityFilter, choose_message_fields
+from app.db.db_access import DbAccess
+from app.db.os_db_access import OsDbAccess
+from app.db.query_builder import best_log_match
 from app.ml.predictor import PREDICTION_CLASSES, PredictionResult
 from app.utils import utils
 

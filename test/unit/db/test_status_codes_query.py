@@ -14,7 +14,7 @@
 
 import pytest
 
-from app.commons.query_builder import (
+from app.db.query_builder import (
     build_status_codes_exact_query,
     build_status_codes_filter,
     build_status_codes_queries,

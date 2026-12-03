@@ -17,11 +17,11 @@ from unittest import mock
 
 import pytest
 
-from app.commons.db_access import DbAccess
 from app.commons.model.db import Hit
 from app.commons.model.launch_objects import AnalyzerConf, Launch, Log, SuggestAnalysisResult, TestItem, TestItemInfo
 from app.commons.model.test_item_index import TestItemIndexData
 from app.commons.similarity_filter import SHORTENED_MESSAGE_FIELDS, UNSHORTENED_MESSAGE_FIELDS
+from app.db.db_access import DbAccess
 from app.service.analysis.boosting_handler import BoostingHandler, choose_fields_to_filter_strict
 from app.service.auto_analyzer_service import prepare_request_items_for_launch
 from app.service.suggest_service import SuggestService

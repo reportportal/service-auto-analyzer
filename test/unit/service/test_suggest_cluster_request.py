@@ -14,8 +14,8 @@
 
 from unittest import mock
 
-from app.commons.db_access import DbAccess
 from app.commons.model.launch_objects import AnalyzerConf, TestItemInfo
+from app.db.db_access import DbAccess
 from app.service.suggest_service import SuggestService
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
 from test.unit.service.test_similarity_filtering import REQUEST_MESSAGE, build_found_hit

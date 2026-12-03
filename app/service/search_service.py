@@ -15,7 +15,6 @@ from time import monotonic
 from typing import Optional
 
 from app.commons import logging
-from app.commons.db_access import DbAccess
 from app.commons.model.launch_objects import (
     ApplicationConfig,
     SearchConfig,
@@ -24,7 +23,8 @@ from app.commons.model.launch_objects import (
 )
 from app.commons.model.processing import Reply, to_json_list
 from app.commons.model.test_item_index import LogData, TestItemIndexData
-from app.commons.os_db_access import OsDbAccess
+from app.db.db_access import DbAccess
+from app.db.os_db_access import OsDbAccess
 from app.utils import text_processing, utils
 
 LOGGER = logging.getLogger("analyzerApp.searchService")

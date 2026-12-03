@@ -20,8 +20,8 @@ import pytest
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.processing import Reply, ReplyType
 from app.commons.model.test_item_index import LogData, TestItemIndexData
-from app.commons.os_client import OsClient
-from app.commons.os_db_access import OsDbAccess
+from app.db.os_client import OsClient
+from app.db.os_db_access import OsDbAccess
 from app.service.processor import ServiceProcessor
 from app.utils import file_utils
 
@@ -51,7 +51,7 @@ def processor(monkeypatch, tmp_path, opensearch_mock) -> ServiceProcessor:
             config, search_cfg, os_client=OsClient(config, os_client=opensearch_mock)
         ),
     )
-    monkeypatch.setattr("app.commons.os_client.file_utils.read_resource_file", lambda *args, **kwargs: {})
+    monkeypatch.setattr("app.db.os_client.file_utils.read_resource_file", lambda *args, **kwargs: {})
     monkeypatch.setattr("opensearchpy.helpers.bulk", lambda *args, **kwargs: (1, []))
     return ServiceProcessor(app_config, search_config)
 

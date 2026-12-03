@@ -18,13 +18,13 @@ import json
 from typing import Optional
 from unittest import mock
 
-from app.commons.db_access import DbAccess
 from app.commons.model.db import Hit
 from app.commons.model.handler import AnalysisContext
 from app.commons.model.launch_objects import AnalyzerConf, Launch, LaunchAnalysisStats, Log, TestItem
 from app.commons.model.ml import ModelType
 from app.commons.model.processing import ReplyType
 from app.commons.model.test_item_index import TestItemIndexData
+from app.db.db_access import DbAccess
 from app.service.analysis import (
     AnyTestHashHandler,
     BoostingHandler,

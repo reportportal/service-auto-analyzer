@@ -2,14 +2,14 @@ from unittest import mock
 
 import pytest
 
-from app.commons.db_access import DbAccess
 from app.commons.model.db import Hit
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemHistoryData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
-from app.commons.os_client import OsClient
-from app.commons.os_db_access import OsDbAccess
-from app.commons.query_builder import get_log_inner_hits_name
+from app.db.db_access import DbAccess
+from app.db.os_client import OsClient
+from app.db.os_db_access import OsDbAccess
+from app.db.query_builder import get_log_inner_hits_name
 from app.ml.training.train_analysis_model import METRIC, AnalysisModelTraining
 from app.utils import file_utils
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG

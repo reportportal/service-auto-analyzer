@@ -14,7 +14,7 @@ from app.commons.model.test_item_index import (
     TestItemHistoryData,
     TestItemIndexData,
 )
-from app.commons.os_client import (
+from app.db.os_client import (
     HEALTH_CHECK_TIMEOUT,
     REMOVE_LOGS_SCRIPT,
     TEST_ITEM_INDEX_MAPPINGS_FILE,
@@ -99,7 +99,7 @@ def test_bulk_index_creates_index_and_calls_bulk(monkeypatch, os_client_mock, ap
 
     captured: dict[str, Any] = {}
 
-    monkeypatch.setattr("app.commons.os_client.file_utils.read_resource_file", lambda *args, **kwargs: {})
+    monkeypatch.setattr("app.db.os_client.file_utils.read_resource_file", lambda *args, **kwargs: {})
 
     # noinspection PyUnusedLocal
     def fake_bulk(
@@ -111,7 +111,7 @@ def test_bulk_index_creates_index_and_calls_bulk(monkeypatch, os_client_mock, ap
         captured["refresh"] = refresh
         return len(request), []
 
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.bulk", fake_bulk)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", fake_bulk)
 
     client = OsClient(app_config, os_client=os_client_mock)
     response = client.bulk_index(PROJECT_ID, [test_item], refresh=False, chunk_size=5)
@@ -133,7 +133,7 @@ def test_bulk_update_issue_history_not_creates_index_and_return_error(monkeypatc
     os_client_mock.indices.exists.return_value = False
     os_client_mock.indices.get.side_effect = Exception("missing index")
     scan_mock = mock.Mock()
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.scan", scan_mock)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.scan", scan_mock)
 
     client = OsClient(app_config, os_client=os_client_mock)
     updates = [
@@ -170,8 +170,8 @@ def test_bulk_update_issue_history_success(monkeypatch, os_client_mock, app_conf
         captured["refresh"] = refresh
         return len(request), []
 
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.bulk", fake_bulk)
-    monkeypatch.setattr("app.commons.os_client.file_utils.read_resource_file", lambda *args, **kwargs: {})
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", fake_bulk)
+    monkeypatch.setattr("app.db.os_client.file_utils.read_resource_file", lambda *args, **kwargs: {})
 
     client = OsClient(app_config, os_client=os_client_mock)
     updates = [
@@ -211,7 +211,7 @@ def test_bulk_update_issue_history_reports_missing_documents(monkeypatch, os_cli
         }
     }
     bulk_mock = mock.Mock(return_value=(1, [missing_error]))
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.bulk", bulk_mock)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", bulk_mock)
 
     client = OsClient(app_config, os_client=os_client_mock)
     updates = [
@@ -241,7 +241,7 @@ def test_search_returns_empty_when_index_missing(os_client_mock, app_config):
 def test_msearch_grouped_returns_empty_when_index_missing(monkeypatch, os_client_mock, app_config):
     os_client_mock.indices.get.side_effect = Exception("missing index")
     scan_mock = mock.Mock()
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.scan", scan_mock)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.scan", scan_mock)
     client = OsClient(app_config, os_client=os_client_mock)
 
     results = list(client.msearch_grouped(PROJECT_ID, [{"query": {"match_all": {}}}]))
@@ -334,7 +334,7 @@ def test_search_without_scroll_calls_scan(monkeypatch, os_client_mock, app_confi
             "_source": test_item.to_index_dict(),
         }
 
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.scan", fake_scan)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.scan", fake_scan)
     client = OsClient(app_config, os_client=os_client_mock)
     request = {"query": {"match": {"test_item_id": test_item.test_item_id}}}
 
@@ -363,7 +363,7 @@ def test_search_calls_scan_when_size_provided(monkeypatch, os_client_mock, app_c
             "_source": test_item.to_index_dict(),
         }
 
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.scan", fake_scan)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.scan", fake_scan)
 
     client = OsClient(app_config, os_client=os_client_mock)
     request = {"query": {"match": {"test_item_id": test_item.test_item_id}}}
@@ -389,7 +389,7 @@ def _hit(index_name, test_item):
 def test_msearch_grouped_calls_opensearch_msearch(monkeypatch, os_client_mock, app_config, test_item):
     os_client_mock.indices.get.return_value = {}
     scan_mock = mock.Mock()
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.scan", scan_mock)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.scan", scan_mock)
     client = OsClient(app_config, os_client=os_client_mock)
     index_name = get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix)
     queries = [{"query": {"match": {"test_item_id": test_item.test_item_id}}}]
@@ -707,7 +707,7 @@ def test_bulk_update_cluster_info_updates_logs_and_merged_small_logs(monkeypatch
         captured["chunk_size"] = chunk_size
         return len(request), []
 
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.bulk", fake_bulk)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", fake_bulk)
 
     client = OsClient(app_config, os_client=os_client_mock)
     log_update = LogClusterData(
@@ -741,7 +741,7 @@ def test_bulk_update_cluster_info_updates_logs_and_merged_small_logs(monkeypatch
 
 def test_bulk_update_cluster_info_skips_empty_updates(monkeypatch, os_client_mock, app_config):
     bulk_mock = mock.Mock()
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.bulk", bulk_mock)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", bulk_mock)
 
     client = OsClient(app_config, os_client=os_client_mock)
     response = client.bulk_update_cluster_info(PROJECT_ID, [], merged_updates=[])
@@ -817,8 +817,8 @@ def test_delete_by_log_time_range_deletes_empty_items(monkeypatch, os_client_moc
     def fake_scan(client, query, index, **kwargs):
         return iter([{"_index": index, "_id": test_item.test_item_id, "_source": test_item.to_index_dict()}])
 
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.scan", fake_scan)
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.bulk", fake_bulk)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.scan", fake_scan)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", fake_bulk)
 
     os_client = OsClient(app_config, os_client=os_client_mock)
     removed = os_client.delete_by_log_time_range(PROJECT_ID, "2025-03-01", "2025-03-03")
@@ -841,7 +841,7 @@ def test_create_os_client_passes_tls_settings(monkeypatch, app_config):
     app_config.esPassword = "secret"
     app_config.turnOffSslVerification = False
     opensearch_mock = mock.Mock()
-    monkeypatch.setattr("app.commons.os_client.OpenSearch", opensearch_mock)
+    monkeypatch.setattr("app.db.os_client.OpenSearch", opensearch_mock)
 
     OsClient(app_config)
 
@@ -861,7 +861,7 @@ def test_create_os_client_passes_tls_settings(monkeypatch, app_config):
 def test_bulk_index_resets_read_only_settings_with_os_client(monkeypatch, os_client_mock, app_config, test_item):
     os_client_mock.indices.get.return_value = {"index": {}}
     bulk_mock = mock.Mock(side_effect=[TransportError(403, "cluster_block_exception"), (1, [])])
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.bulk", bulk_mock)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", bulk_mock)
 
     client = OsClient(app_config, os_client=os_client_mock)
     response = client.bulk_index(PROJECT_ID, [test_item])
@@ -880,7 +880,7 @@ def test_bulk_index_retries_when_read_only_reset_fails(monkeypatch, os_client_mo
         "N/A", "certificate verify failed", Exception()
     )
     bulk_mock = mock.Mock(side_effect=[TransportError(403, "cluster_block_exception"), (1, [])])
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.bulk", bulk_mock)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", bulk_mock)
 
     client = OsClient(app_config, os_client=os_client_mock)
     response = client.bulk_index(PROJECT_ID, [test_item])
@@ -955,7 +955,7 @@ def test_failed_mapping_update_does_not_block_requests(os_client_mock, app_confi
 def test_new_index_is_created_with_error_hash_mapping(monkeypatch, os_client_mock, app_config, test_item):
     os_client_mock.indices.get.side_effect = Exception("missing index")
     os_client_mock.indices.create.return_value = {"acknowledged": True}
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.bulk", mock.Mock(return_value=(1, [])))
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", mock.Mock(return_value=(1, [])))
     client = OsClient(app_config, os_client=os_client_mock)
 
     client.bulk_index(PROJECT_ID, [test_item])
@@ -971,7 +971,7 @@ def test_bulk_index_recreates_index_deleted_by_another_process(monkeypatch, os_c
     os_client_mock.indices.get.return_value = _index_metadata(index_name, _current_mapping_properties())
     os_client_mock.indices.create.return_value = {"acknowledged": True}
     bulk_mock = mock.Mock(return_value=(1, []))
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.bulk", bulk_mock)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", bulk_mock)
     client = OsClient(app_config, os_client=os_client_mock)
     client.bulk_index(PROJECT_ID, [test_item])  # The index exists and is cached
     os_client_mock.indices.create.assert_not_called()
@@ -996,7 +996,7 @@ def _cached_index_deleted_by_another_process(os_client_mock: mock.Mock, client: 
 
 def test_bulk_update_issue_history_skips_index_deleted_by_another_process(monkeypatch, os_client_mock, app_config):
     bulk_mock = mock.Mock(return_value=(1, []))
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.bulk", bulk_mock)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", bulk_mock)
     client = OsClient(app_config, os_client=os_client_mock)
     index_name = get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix)
     _cached_index_deleted_by_another_process(os_client_mock, client, index_name)
@@ -1014,7 +1014,7 @@ def test_bulk_update_issue_history_skips_index_deleted_by_another_process(monkey
 
 def test_bulk_update_cluster_info_skips_index_deleted_by_another_process(monkeypatch, os_client_mock, app_config):
     bulk_mock = mock.Mock(return_value=(1, []))
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.bulk", bulk_mock)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", bulk_mock)
     client = OsClient(app_config, os_client=os_client_mock)
     index_name = get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix)
     _cached_index_deleted_by_another_process(os_client_mock, client, index_name)

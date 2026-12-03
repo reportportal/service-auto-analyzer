@@ -23,8 +23,8 @@ from aiohttp import web
 
 from app.commons import logging
 from app.commons.model.launch_objects import ApplicationConfig
-from app.commons.os_client import OsClient
 from app.coordinator.coordinator import Coordinator
+from app.db.os_client import OsClient
 
 LOGGER = logging.getLogger("analyzerApp.health")
 

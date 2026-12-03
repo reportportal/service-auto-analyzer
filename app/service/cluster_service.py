@@ -23,7 +23,6 @@ import numpy as np
 from sklearn.feature_extraction.text import CountVectorizer
 
 from app.commons import clustering, log_merger, logging, request_factory
-from app.commons.db_access import ClusterHit, DbAccess
 from app.commons.model import TestItemIndexData
 from app.commons.model.clustering import ClusterInfo, ClusterLog, ClusterResult, LaunchInfoForClustering
 from app.commons.model.launch_objects import (
@@ -36,9 +35,10 @@ from app.commons.model.test_item_index import (
     MergedLogData,
     MergedLogsClusterData,
 )
-from app.commons.os_db_access import OsDbAccess
 from app.commons.prepared_log import PreparedLogMessageClustering
-from app.commons.query_builder import LOGS_PATH, MERGED_LOGS_PATH
+from app.db.db_access import ClusterHit, DbAccess
+from app.db.os_db_access import OsDbAccess
+from app.db.query_builder import LOGS_PATH, MERGED_LOGS_PATH
 from app.utils import text_processing, utils
 
 LOGGER = logging.getLogger("analyzerApp.clusterService")

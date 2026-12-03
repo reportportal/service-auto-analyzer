@@ -15,12 +15,12 @@
 from typing import Any, Optional
 
 from app.commons import logging
-from app.commons.db_access import DbAccess
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.ml import ModelType
 from app.commons.model_chooser import ModelChooser
 from app.commons.object_saving import ObjectSaver
 from app.commons.triggering_training.retraining_triggering import RetrainingTriggering
+from app.db.db_access import DbAccess
 from app.ml.training.train_analysis_model import AnalysisModelTraining
 from app.ml.training.train_defect_type_model import DefectTypeModelTraining
 

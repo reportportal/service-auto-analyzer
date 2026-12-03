@@ -18,13 +18,13 @@ from unittest import mock
 
 import pytest
 
-from app.commons.db_access import DbAccess
 from app.commons.model.db import Hit
 from app.commons.model.handler import AnalysisContext
 from app.commons.model.launch_objects import AnalyzerConf, Launch, LaunchAnalysisStats, Log, TestItem
 from app.commons.model.ml import ModelType
 from app.commons.model.processing import Reply, ReplyType
 from app.commons.model.test_item_index import TestItemIndexData
+from app.db.db_access import DbAccess
 from app.service.analysis.boosting_handler import split_no_defect_candidates
 from app.service.auto_analyzer_service import AutoAnalyzerService, prepare_request_items_for_launch
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG

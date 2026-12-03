@@ -16,7 +16,6 @@ from time import monotonic
 from typing import Optional
 
 from app.commons import logging
-from app.commons.db_access import DbAccess
 from app.commons.model.launch_objects import (
     ApplicationConfig,
     DeleteLaunchesRequest,
@@ -28,8 +27,9 @@ from app.commons.model.launch_objects import (
 from app.commons.model.processing import Reply
 from app.commons.model_chooser import ModelChooser
 from app.commons.namespace_finder import NamespaceFinder
-from app.commons.os_db_access import OsDbAccess
 from app.commons.trigger_manager import TriggerManager
+from app.db.db_access import DbAccess
+from app.db.os_db_access import OsDbAccess
 
 LOGGER = logging.getLogger("analyzerApp.cleanIndexService")
 

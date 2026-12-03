@@ -16,6 +16,7 @@ from time import monotonic
 from typing import Optional
 
 from app.commons import logging
+from app.commons.db_access import DbAccess
 from app.commons.model.launch_objects import (
     ApplicationConfig,
     DeleteLaunchesRequest,
@@ -27,14 +28,14 @@ from app.commons.model.launch_objects import (
 from app.commons.model.processing import Reply
 from app.commons.model_chooser import ModelChooser
 from app.commons.namespace_finder import NamespaceFinder
-from app.commons.os_client import OsClient
+from app.commons.os_db_access import OsDbAccess
 from app.commons.trigger_manager import TriggerManager
 
 LOGGER = logging.getLogger("analyzerApp.cleanIndexService")
 
 
 class CleanIndexService:
-    os_client: OsClient
+    db_access: DbAccess
     namespace_finder: NamespaceFinder
     trigger_manager: TriggerManager
     model_chooser: ModelChooser
@@ -46,7 +47,7 @@ class CleanIndexService:
         app_config: ApplicationConfig,
         search_cfg: SearchConfig,
         *,
-        os_client: Optional[OsClient] = None,
+        db_access: Optional[DbAccess] = None,
         namespace_finder: Optional[NamespaceFinder] = None,
         trigger_manager: Optional[TriggerManager] = None,
     ):
@@ -54,7 +55,7 @@ class CleanIndexService:
 
         :param app_config: Application configuration object
         :param search_cfg: Optional search configuration object required for delete_index
-        :param os_client: Optional OsClient instance. If not provided, a new one will be created.
+        :param db_access: Optional data access. If not provided, an OpenSearch one will be created.
         :param namespace_finder: Optional NamespaceFinder instance for namespace cleanup.
         :param trigger_manager: Optional TriggerManager instance for trigger cleanup.
         :param model_chooser: Optional ModelChooser instance for model cleanup.
@@ -62,17 +63,17 @@ class CleanIndexService:
         self.model_chooser = model_chooser
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.os_client = os_client or OsClient(app_config=self.app_config)
+        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
         self.namespace_finder = namespace_finder or NamespaceFinder(self.app_config)
         self.trigger_manager = trigger_manager or TriggerManager(
-            model_chooser, app_config=self.app_config, search_cfg=self.search_cfg, os_client=self.os_client
+            model_chooser, app_config=self.app_config, search_cfg=self.search_cfg, db_access=self.db_access
         )
 
     def delete_logs(self, clean_index: DeleteLogsRequest) -> list[Reply]:
         LOGGER.info("Started cleaning index")
         t_start = monotonic()
         log_ids = [str(log_id) for log_id in clean_index.ids]
-        deleted_logs_cnt = self.os_client.delete_logs_by_ids(clean_index.project, log_ids)
+        deleted_logs_cnt = self.db_access.delete_logs_by_ids(clean_index.project, log_ids)
         LOGGER.info("Finished cleaning index %.2f s", monotonic() - t_start)
         return [Reply(str(deleted_logs_cnt))]
 
@@ -80,7 +81,7 @@ class CleanIndexService:
         LOGGER.info("Started removing test items")
         t_start = monotonic()
         test_item_ids = [str(test_item_id) for test_item_id in remove_items_info.itemsToDelete]
-        deleted_logs_cnt = self.os_client.delete_test_items(remove_items_info.project, test_item_ids)
+        deleted_logs_cnt = self.db_access.delete_test_items(remove_items_info.project, test_item_ids)
         LOGGER.info("Finished removing test items %.2f s", monotonic() - t_start)
         return [Reply(str(deleted_logs_cnt))]
 
@@ -88,7 +89,7 @@ class CleanIndexService:
         LOGGER.info("Started removing launches")
         t_start = monotonic()
         launch_ids = [str(launch_id) for launch_id in launch_remove_info.launch_ids]
-        deleted_logs_cnt = self.os_client.delete_by_launch_ids(launch_remove_info.project, launch_ids)
+        deleted_logs_cnt = self.db_access.delete_by_launch_ids(launch_remove_info.project, launch_ids)
         LOGGER.info("Finished removing launches %.2f s", monotonic() - t_start)
         return [Reply(str(deleted_logs_cnt))]
 
@@ -98,7 +99,7 @@ class CleanIndexService:
         end_date: str = remove_by_launch_start_time_info.interval_end_date
         LOGGER.info("Started removing logs by launch start time")
         t_start = monotonic()
-        deleted_logs_cnt = self.os_client.delete_by_launch_start_time_range(project, start_date, end_date)
+        deleted_logs_cnt = self.db_access.delete_by_launch_start_time_range(project, start_date, end_date)
         LOGGER.info("Finished removing logs by launch start time %.2f s", monotonic() - t_start)
         return [Reply(str(deleted_logs_cnt))]
 
@@ -108,14 +109,14 @@ class CleanIndexService:
         end_date: str = remove_by_log_time_info.interval_end_date
         LOGGER.info("Started removing logs by log time range")
         t_start = monotonic()
-        deleted_logs_cnt = self.os_client.delete_by_log_time_range(project, start_date, end_date)
+        deleted_logs_cnt = self.db_access.delete_by_log_time_range(project, start_date, end_date)
         LOGGER.info("Finished removing logs by log time range %.2f s", monotonic() - t_start)
         return [Reply(str(deleted_logs_cnt))]
 
     def delete_index(self, project_id: int | str) -> list[Reply]:
         LOGGER.info("Started deleting index")
         t_start = monotonic()
-        is_index_deleted = self.os_client.delete_index(project_id)
+        is_index_deleted = self.db_access.delete_index(project_id)
         self.namespace_finder.remove_namespaces(int(project_id))
         self.trigger_manager.delete_triggers(int(project_id))
         self.model_chooser.delete_all_custom_models(int(project_id))

@@ -16,21 +16,20 @@
 
 from abc import abstractmethod
 from time import monotonic
-from typing import Any, Optional
+from typing import Optional
 
 from app.commons import logging
+from app.commons.db_access import DbAccess
 from app.commons.model.db import Hit
 from app.commons.model.handler import AnalysisContext, AnalysisHandler, HandlerResult
 from app.commons.model.launch_objects import AnalysisResult, Launch, SearchConfig
 from app.commons.model.test_item_index import TestItemIndexData
-from app.commons.os_client import OsClient
-from app.commons.query_builder import ErrorHashQueryBuilder
 from app.utils import utils
 
 LOGGER = logging.getLogger("analyzerApp.hashHandler")
 
-# Queries per msearch request. Responses carry only a few small fields, so batches can be much larger than the ones of
-# the "more like this" search.
+# Request Test Items looked up at once. Results carry only a few small fields, so batches can be much larger than the
+# ones of the "more like this" search.
 LOOKUP_BATCH_SIZE = 200
 SAME_TEST_MATCHES = 3
 ANY_TEST_MATCHES = 20
@@ -59,40 +58,32 @@ def _unanimous_result(request_item: TestItemIndexData, hits: list[Hit[TestItemIn
 class ErrorHashHandler(AnalysisHandler):
     """Base handler which finds earlier Test Items with the same error hash and decides by their issue types."""
 
+    lookup_size: int
+    """Number of the latest Test Items to find per request Test Item."""
+    same_test_case: bool
+    """Whether to find only runs of the same test case."""
     search_cfg: SearchConfig
-    os_client: OsClient
-    query_builder: ErrorHashQueryBuilder
+    db_access: DbAccess
     lookup_batch_size: int
 
     def __init__(
         self,
         search_cfg: SearchConfig,
-        os_client: OsClient,
+        db_access: DbAccess,
         next_handler: Optional[AnalysisHandler] = None,
         lookup_batch_size: int = LOOKUP_BATCH_SIZE,
     ) -> None:
         """Initialize the handler.
 
         :param search_cfg: Search configuration
-        :param os_client: OpenSearch client
+        :param db_access: Data access
         :param next_handler: Handler to pass the Test Items to which this handler does not decide on
-        :param lookup_batch_size: Queries per `msearch` request
+        :param lookup_batch_size: Request Test Items looked up at once
         """
         super().__init__(next_handler)
         self.search_cfg = search_cfg
-        self.os_client = os_client
-        self.query_builder = ErrorHashQueryBuilder(search_cfg)
+        self.db_access = db_access
         self.lookup_batch_size = lookup_batch_size
-
-    @abstractmethod
-    def _build_query(self, launch: Launch, request_item: TestItemIndexData) -> dict[str, Any]:
-        """Build the query to find earlier Test Items to decide by.
-
-        :param launch: Launch being analyzed
-        :param request_item: Prepared request Test Item
-        :return: OpenSearch query, or an empty dict if the handler cannot decide on the Test Item
-        """
-        ...
 
     @abstractmethod
     def _decide(self, request_item: TestItemIndexData, hits: list[Hit[TestItemIndexData]]) -> Optional[AnalysisResult]:
@@ -111,36 +102,13 @@ class ErrorHashHandler(AnalysisHandler):
         :param items: Prepared request Test Items
         :return: Found Test Items aligned with `items`, empty for Test Items without a query or a response
         """
-        plan: list[int] = []
-        queries: list[dict[str, Any]] = []
-        for item_index, item in enumerate(items):
-            query = self._build_query(launch, item)
-            if not query:
-                continue
-            plan.append(item_index)
-            queries.append({})
-            queries.append(query)
-
-        results: list[list[Hit[TestItemIndexData]]] = [[] for _ in items]
-        # Each query contributes a header and a body to `queries`
-        chunk = self.lookup_batch_size * 2
-        for offset in range(0, len(queries), chunk):
-            planned = plan[offset // 2 : (offset + chunk) // 2]
-            consumed = 0
-            for item_index, hits in zip(
-                planned, self.os_client.msearch_grouped(launch.project, queries[offset : offset + chunk])
-            ):
-                consumed += 1
-                results[item_index] = hits
-            if consumed < len(planned):
-                LOGGER.warning(
-                    "Got %d responses for %d error hash queries in project %s, %d test items are passed on",
-                    consumed,
-                    len(planned),
-                    str(launch.project),
-                    len(planned) - consumed,
-                )
-        return results
+        return self.db_access.find_items_by_error_hash(
+            launch,
+            items,
+            size=self.lookup_size,
+            same_test_case=self.same_test_case,
+            batch_size=self.lookup_batch_size,
+        )
 
     def _analyze(
         self, context: AnalysisContext, items: list[TestItemIndexData]
@@ -174,9 +142,8 @@ class SameTestHashHandler(ErrorHashHandler):
     """
 
     name = "hash_same_test"
-
-    def _build_query(self, launch: Launch, request_item: TestItemIndexData) -> dict[str, Any]:
-        return self.query_builder.build(launch, request_item, size=SAME_TEST_MATCHES, same_test_case=True)
+    lookup_size = SAME_TEST_MATCHES
+    same_test_case = True
 
     def _decide(self, request_item: TestItemIndexData, hits: list[Hit[TestItemIndexData]]) -> Optional[AnalysisResult]:
         return _unanimous_result(request_item, hits)
@@ -191,9 +158,8 @@ class AnyTestHashHandler(ErrorHashHandler):
     """
 
     name = "hash_any_test"
-
-    def _build_query(self, launch: Launch, request_item: TestItemIndexData) -> dict[str, Any]:
-        return self.query_builder.build(launch, request_item, size=ANY_TEST_MATCHES, same_test_case=False)
+    lookup_size = ANY_TEST_MATCHES
+    same_test_case = False
 
     def _decide(self, request_item: TestItemIndexData, hits: list[Hit[TestItemIndexData]]) -> Optional[AnalysisResult]:
         if request_item.test_case_hash:

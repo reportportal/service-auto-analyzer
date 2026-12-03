@@ -14,9 +14,10 @@
 
 import traceback
 from time import monotonic
-from typing import Any, Optional
+from typing import Optional
 
 from app.commons import logging, request_factory, similarity_calculator
+from app.commons.db_access import DbAccess
 from app.commons.log_match import item_match_score
 from app.commons.model.db import Hit
 from app.commons.model.launch_objects import (
@@ -32,14 +33,8 @@ from app.commons.model.processing import Reply, to_json_list
 from app.commons.model.test_item_index import TestItemIndexData
 from app.commons.model_chooser import ModelChooser
 from app.commons.namespace_finder import NamespaceFinder
-from app.commons.os_client import OsClient
-from app.commons.query_builder import (
-    SuggestQueryBuilder,
-    add_constraints_for_launches_into_query_suggest,
-    add_start_time_decay,
-    best_log_match,
-    build_cluster_item_query,
-)
+from app.commons.os_db_access import OsDbAccess
+from app.commons.query_builder import best_log_match
 from app.commons.similarity_filter import SimilarityFilter, choose_message_fields
 from app.ml.predictor import PREDICTION_CLASSES, PredictionResult
 from app.utils import utils
@@ -128,27 +123,23 @@ class SuggestService:
 
     app_config: ApplicationConfig
     search_cfg: SearchConfig
-    os_client: OsClient
+    db_access: DbAccess
     namespace_finder: NamespaceFinder
     model_chooser: ModelChooser
-    query_builder: SuggestQueryBuilder
-    launch_boost: float
 
     def __init__(
         self,
         model_chooser: ModelChooser,
         app_config: ApplicationConfig,
         search_cfg: SearchConfig,
-        os_client: Optional[OsClient] = None,
+        db_access: Optional[DbAccess] = None,
     ):
         self.model_chooser = model_chooser
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.launch_boost = abs(self.search_cfg.BoostLaunch)
-        self.os_client = os_client or OsClient(app_config=self.app_config)
+        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
         self.suggest_threshold = 0.4
         self.namespace_finder = NamespaceFinder(app_config)
-        self.query_builder = SuggestQueryBuilder(self.search_cfg)
 
     def _get_config_for_boosting_suggests(self, analyzer_config: AnalyzerConf) -> dict:
         return {
@@ -159,47 +150,6 @@ class SuggestService:
             "boosting_model": self.search_cfg.SuggestBoostModelFolder,
             "time_weight_decay": self.search_cfg.TimeWeightDecay,
         }
-
-    def _build_item_query(self, test_item_info: TestItemInfo, request_item: TestItemIndexData) -> dict[str, Any]:
-        """Build a query to search for Test Items similar to the request one by all its logs.
-
-        :param test_item_info: The test item being analyzed
-        :param request_item: Request Test Item
-        :return: Complete OpenSearch query dictionary, or empty dict if no text to match
-        """
-        if test_item_info.analyzerConfig.minShouldMatch > 0:
-            min_should_match = f"{test_item_info.analyzerConfig.minShouldMatch}%"
-        else:
-            min_should_match = self.search_cfg.MinShouldMatch
-        query = self.query_builder.build(
-            request_item,
-            number_of_log_lines=test_item_info.analyzerConfig.numberOfLogLines,
-            min_should_match=min_should_match,
-            min_logs_to_match="1",
-            filter_no_defect=False,
-        )
-        if not query:
-            return {}
-        query = add_constraints_for_launches_into_query_suggest(query, test_item_info, self.launch_boost)
-        return add_start_time_decay(query, request_item.start_time, self.search_cfg.TimeWeightDecay)
-
-    def _query_suggested_items(
-        self,
-        test_item_info: TestItemInfo,
-        request_item: TestItemIndexData,
-    ) -> tuple[TestItemIndexData, list[Hit[TestItemIndexData]]]:
-        """Query OpenSearch for Test Items similar to the request one by all its logs.
-
-        :param test_item_info: The test item being analyzed
-        :param request_item: Request Test Item
-        :return: Request Test Item and found Test Items
-        """
-        query = self._build_item_query(test_item_info, request_item)
-        if not query:
-            return request_item, []
-        for hits in self.os_client.msearch_grouped(test_item_info.project, [{}, query]):
-            return request_item, hits
-        return request_item, []
 
     @staticmethod
     def _filter_by_similarity(
@@ -227,7 +177,7 @@ class SuggestService:
         * Test Item mode (``clusterId == 0``): suggestions are requested for a concrete Test Item, whose logs come in
           the request. A Launch is built from the request and passed to ``prepare_test_items``.
         * Cluster mode (``clusterId != 0``): suggestions are requested for a whole cluster of a Launch (a "Unique
-          Error"). The request does not point to a Test Item whose logs can be searched by, so OpenSearch is queried
+          Error"). The request does not point to a Test Item whose logs can be searched by, so the storage is queried
           for a Test Item of the Launch which has a log in the cluster. All Test Items of a cluster share the same
           error, so any of them can represent it. Its identity fields are cleared to prevent boosting the history of
           this particular Test Item, so suggestions depend only on the error logs.
@@ -238,16 +188,12 @@ class SuggestService:
         test_item_id_for_suggest = test_item_info.testItemId
         if test_item_info.clusterId != 0:
             # Cluster case: find test item in cluster
-            query = build_cluster_item_query(test_item_info.launchId, test_item_info.clusterId)
-            found_test_item: Optional[TestItemIndexData] = None
-            # A plain search, not a scroll: only the first found Test Item is needed
-            for hits in self.os_client.msearch_grouped(test_item_info.project, [{}, query]):
-                if hits:
-                    found_test_item = hits[0].source
-                    test_item_id_for_suggest = utils.safe_int(found_test_item.test_item_id)
-                break
+            found_test_item = self.db_access.find_cluster_item(
+                test_item_info.project, test_item_info.launchId, test_item_info.clusterId
+            )
             if found_test_item is None or not found_test_item.logs:
                 return None, 0
+            test_item_id_for_suggest = utils.safe_int(found_test_item.test_item_id)
             # Clear identity fields to prevent boosting
             request_item = found_test_item.model_copy(
                 update={
@@ -297,10 +243,10 @@ class SuggestService:
             else:
                 LOGGER.info(f"Number of prepared logs for suggestion search: {len(request_item.logs or [])}")
                 LOGGER.debug(f"Test item search request for suggestions: {request_item.model_dump_json()}")
-                searched_res = self._query_suggested_items(test_item_info, request_item)
-                LOGGER.info(f"Found {len(searched_res[1])} items by FTS (KNN)")
-                LOGGER.debug("Items for suggestions by FTS (KNN): " + to_json_list(searched_res[1]))
-                searched_res = self._filter_by_similarity(test_item_info, searched_res)
+                found_items = self.db_access.find_similar_items_for_suggest(test_item_info, request_item)
+                LOGGER.info(f"Found {len(found_items)} items by FTS (KNN)")
+                LOGGER.debug("Items for suggestions by FTS (KNN): " + to_json_list(found_items))
+                searched_res = self._filter_by_similarity(test_item_info, (request_item, found_items))
                 LOGGER.info(f"{len(searched_res[1])} items left after filtering by similarity")
 
                 boosting_config = self._get_config_for_boosting_suggests(test_item_info.analyzerConfig)

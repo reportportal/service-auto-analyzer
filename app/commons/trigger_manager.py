@@ -15,11 +15,11 @@
 from typing import Any, Optional
 
 from app.commons import logging
+from app.commons.db_access import DbAccess
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.ml import ModelType
 from app.commons.model_chooser import ModelChooser
 from app.commons.object_saving import ObjectSaver
-from app.commons.os_client import OsClient
 from app.commons.triggering_training.retraining_triggering import RetrainingTriggering
 from app.ml.training.train_analysis_model import AnalysisModelTraining
 from app.ml.training.train_defect_type_model import DefectTypeModelTraining
@@ -38,7 +38,7 @@ class TriggerManager:
         search_cfg: SearchConfig,
         *,
         object_saver: Optional[ObjectSaver] = None,
-        os_client: Optional[OsClient] = None,
+        db_access: Optional[DbAccess] = None,
     ):
         self.object_saver = object_saver or ObjectSaver(app_config)
         self.model_training_triggering = {
@@ -46,14 +46,14 @@ class TriggerManager:
                 RetrainingTriggering(
                     self.object_saver, "defect_type_trigger_info", start_number=100, accumulated_difference=100
                 ),
-                DefectTypeModelTraining(app_config, search_cfg, model_chooser, os_client=os_client),
+                DefectTypeModelTraining(app_config, search_cfg, model_chooser, db_access=db_access),
             ),
             ModelType.suggestion: (
                 RetrainingTriggering(
                     self.object_saver, "suggestion_trigger_info", start_number=100, accumulated_difference=50
                 ),
                 AnalysisModelTraining(
-                    app_config, search_cfg, ModelType.suggestion, model_chooser, os_client=os_client
+                    app_config, search_cfg, ModelType.suggestion, model_chooser, db_access=db_access
                 ),
             ),
             ModelType.auto_analysis: (
@@ -61,7 +61,7 @@ class TriggerManager:
                     self.object_saver, "auto_analysis_trigger_info", start_number=300, accumulated_difference=100
                 ),
                 AnalysisModelTraining(
-                    app_config, search_cfg, ModelType.auto_analysis, model_chooser, os_client=os_client
+                    app_config, search_cfg, ModelType.auto_analysis, model_chooser, db_access=db_access
                 ),
             ),
         }

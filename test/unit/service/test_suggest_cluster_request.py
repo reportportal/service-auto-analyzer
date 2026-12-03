@@ -14,6 +14,7 @@
 
 from unittest import mock
 
+from app.commons.db_access import DbAccess
 from app.commons.model.launch_objects import AnalyzerConf, TestItemInfo
 from app.service.suggest_service import SuggestService
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
@@ -27,23 +28,16 @@ def build_cluster_test_item_info() -> TestItemInfo:
     return TestItemInfo(testItemId=0, clusterId=CLUSTER_ID, launchId=LAUNCH_ID, project=1)
 
 
-def test_cluster_request_item_is_found_with_one_plain_search():
-    """The request Test Item of a cluster is the first found one, so it is taken without scrolling all matches."""
+def test_cluster_request_item_is_found_in_the_cluster():
+    """The request Test Item of a cluster is any found one, its identity fields are cleared."""
     found_hit = build_found_hit(7, [REQUEST_MESSAGE], AnalyzerConf(), {})
-    os_client = mock.Mock()
-    os_client.msearch_grouped.return_value = iter([[found_hit]])
-    service = SuggestService(mock.Mock(), APP_CONFIG, DEFAULT_SEARCH_CONFIG, os_client=os_client)
+    db_access = mock.Mock(spec=DbAccess)
+    db_access.find_cluster_item.return_value = found_hit.source
+    service = SuggestService(mock.Mock(), APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access=db_access)
 
     request_item, test_item_id_for_suggest = service._prepare_request_data(build_cluster_test_item_info())
 
-    os_client.search.assert_not_called()
-    os_client.msearch_grouped.assert_called_once()
-    project_id, queries = os_client.msearch_grouped.call_args[0]
-    assert project_id == 1
-    assert len(queries) == 2
-    assert queries[0] == {}
-    assert queries[1]["size"] == 1
-    assert {"term": {"launch_id": str(LAUNCH_ID)}} in queries[1]["query"]["bool"]["must"]
+    db_access.find_cluster_item.assert_called_once_with(1, LAUNCH_ID, CLUSTER_ID)
     assert test_item_id_for_suggest == 7
     assert request_item is not None
     assert request_item.test_item_id == "0", "identity fields of the found Test Item should be cleared"
@@ -51,12 +45,12 @@ def test_cluster_request_item_is_found_with_one_plain_search():
 
 
 def test_cluster_request_item_is_not_found():
-    os_client = mock.Mock()
-    os_client.msearch_grouped.return_value = iter([[]])
-    service = SuggestService(mock.Mock(), APP_CONFIG, DEFAULT_SEARCH_CONFIG, os_client=os_client)
+    db_access = mock.Mock(spec=DbAccess)
+    db_access.find_cluster_item.return_value = None
+    service = SuggestService(mock.Mock(), APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access=db_access)
 
     request_item, test_item_id_for_suggest = service._prepare_request_data(build_cluster_test_item_info())
 
-    os_client.msearch_grouped.assert_called_once()
+    db_access.find_cluster_item.assert_called_once_with(1, LAUNCH_ID, CLUSTER_ID)
     assert request_item is None
     assert test_item_id_for_suggest == 0

@@ -16,10 +16,10 @@ from time import monotonic
 from typing import Optional
 
 from app.commons import logging
+from app.commons.db_access import DbAccess
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig, SuggestPattern, SuggestPatternLabel
 from app.commons.model.processing import Reply
-from app.commons.os_client import OsClient
-from app.commons.query_builder import build_items_by_issue_types_query
+from app.commons.os_db_access import OsDbAccess
 from app.utils import text_processing
 from app.utils.utils import ALL_BASE_ISSUE_TYPES
 
@@ -29,18 +29,18 @@ LOGGER = logging.getLogger("analyzerApp.suggestPatternsService")
 class SuggestPatternsService:
     app_config: ApplicationConfig
     search_cfg: SearchConfig
-    os_client: OsClient
+    db_access: DbAccess
 
-    def __init__(self, app_config: ApplicationConfig, search_cfg: SearchConfig, os_client: Optional[OsClient] = None):
+    def __init__(self, app_config: ApplicationConfig, search_cfg: SearchConfig, db_access: Optional[DbAccess] = None):
         """Initialize SuggestPatternsService
 
         :param app_config: Application configuration object
         :param search_cfg: Search configuration object
-        :param os_client: Optional OsClient instance. If not provided, a new one will be created.
+        :param db_access: Optional data access. If not provided, an OpenSearch one will be created.
         """
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.os_client = os_client or OsClient(app_config=self.app_config)
+        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
 
     def _get_patterns_with_labels(
         self, exceptions_with_labels: dict[str, dict[str, int]]
@@ -83,12 +83,11 @@ class SuggestPatternsService:
         t_start = monotonic()
         exceptions_with_labels: dict[str, dict[str, int]] = {}
         all_exceptions = {}
-        query = build_items_by_issue_types_query(ALL_BASE_ISSUE_TYPES, self.app_config.esChunkNumber)
-        for hit in self.os_client.search(project_id, query):
-            issue_type = (hit.source.issue_type or "").strip()
+        for test_item in self.db_access.iter_items_by_issue_types(project_id, ALL_BASE_ISSUE_TYPES):
+            issue_type = (test_item.issue_type or "").strip()
             if not issue_type:
                 continue
-            for log in hit.source.logs or []:
+            for log in test_item.logs or []:
                 detected_message = log.detected_message
                 for exception in text_processing.get_found_exceptions(detected_message):
                     if exception.strip():

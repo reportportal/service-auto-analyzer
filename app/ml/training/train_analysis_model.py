@@ -26,24 +26,14 @@ from imblearn.over_sampling import BorderlineSMOTE
 from sklearn.model_selection import train_test_split
 
 from app.commons import logging, namespace_finder, object_saving
+from app.commons.db_access import DbAccess
 from app.commons.model.db import Hit
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import TestItemIndexData
 from app.commons.model_chooser import ModelChooser
-from app.commons.os_client import OsClient
-from app.commons.query_builder import (
-    TEST_ITEM_SOURCE_FIELDS,
-    AutoAnalysisQueryBuilder,
-    ItemQueryBuilder,
-    SuggestQueryBuilder,
-    add_launch_id_boost,
-    add_launch_name_and_id_boost,
-    add_launch_name_boost,
-    add_start_time_decay,
-    build_issue_history_query,
-    get_log_inner_hits_name,
-)
+from app.commons.os_db_access import OsDbAccess
+from app.commons.query_builder import TEST_ITEM_SOURCE_FIELDS, get_log_inner_hits_name
 from app.ml.boosting_featurizer import BoostingFeaturizer
 from app.ml.models import BoostingDecisionMaker, CustomBoostingDecisionMaker, DefectTypeModel
 from app.ml.suggest_boosting_featurizer import SuggestBoostingFeaturizer
@@ -250,7 +240,8 @@ def select_candidate_entries(
             rng.shuffle(selected_positive_indices)
             selected_positive_indices = selected_positive_indices[:max_positives]
 
-    selected_entries: list[tuple[int, int]] = [(idx, 1) for idx in selected_positive_indices]
+    selected_entries: list[tuple[int, int]] = []
+    selected_entries.extend((idx, 1) for idx in selected_positive_indices)
     selected_entries.extend((idx, 0) for idx in selected_negatives)
     return selected_entries
 
@@ -477,13 +468,11 @@ def remove_conflicting_entries(
 class AnalysisModelTraining:
     app_config: ApplicationConfig
     search_cfg: SearchConfig
-    os_client: OsClient
+    db_access: DbAccess
     model_type: ModelType
     model_class: Type[BoostingDecisionMaker]
     featurizer_class: Type[BoostingFeaturizer]
-    query_builder: ItemQueryBuilder
     filter_no_defect: bool
-    launch_boost: float
     baseline_folder: Optional[str]
     baseline_model: Optional[BoostingDecisionMaker]
     model_chooser: ModelChooser
@@ -501,14 +490,13 @@ class AnalysisModelTraining:
         model_class: Optional[Type[BoostingDecisionMaker]] = None,
         use_baseline_features: bool = True,
         *,
-        os_client: Optional[OsClient] = None,
+        db_access: Optional[DbAccess] = None,
     ) -> None:
         self.app_config = app_config
         self.search_cfg = search_cfg
         self.due_proportion = 0.05
         self.due_proportion_to_smote = 0.4
-        self.launch_boost = abs(search_cfg.BoostLaunch)
-        self.os_client = os_client or OsClient(app_config=app_config)
+        self.db_access = db_access or OsDbAccess(app_config, search_cfg)
         self.model_type = model_type
         if model_type is ModelType.suggestion:
             self.baseline_folder = self.search_cfg.SuggestBoostModelFolder
@@ -521,7 +509,6 @@ class AnalysisModelTraining:
             self.n_estimators = self.search_cfg.SuggestBoostModelNumEstimators
             self.max_depth = self.search_cfg.SuggestBoostModelMaxDepth
             self.featurizer_class = SuggestBoostingFeaturizer
-            self.query_builder = SuggestQueryBuilder(self.search_cfg)
             self.filter_no_defect = False
         elif model_type is ModelType.auto_analysis:
             self.baseline_folder = self.search_cfg.BoostModelFolder
@@ -534,7 +521,6 @@ class AnalysisModelTraining:
             self.n_estimators = self.search_cfg.AutoBoostModelNumEstimators
             self.max_depth = self.search_cfg.AutoBoostModelMaxDepth
             self.featurizer_class = BoostingFeaturizer
-            self.query_builder = AutoAnalysisQueryBuilder(self.search_cfg)
             self.filter_no_defect = True
         else:
             raise ValueError(f"Incorrect model type {model_type}")
@@ -542,12 +528,13 @@ class AnalysisModelTraining:
         self.model_class = model_class if model_class else CustomBoostingDecisionMaker
 
         if self.baseline_folder:
-            self.baseline_model = BoostingDecisionMaker(object_saving.create_filesystem(self.baseline_folder))
-            self.baseline_model.load_model()
+            baseline_model = BoostingDecisionMaker(object_saving.create_filesystem(self.baseline_folder))
+            baseline_model.load_model()
+            self.baseline_model = baseline_model
             # Take features from baseline model if this is retraining
             if use_baseline_features:
-                self.features = self.baseline_model.feature_ids
-                self.monotonous_features = list(self.baseline_model.monotonous_features)
+                self.features = baseline_model.feature_ids
+                self.monotonous_features = list(baseline_model.monotonous_features)
         else:
             self.baseline_model = None
 
@@ -575,60 +562,6 @@ class AnalysisModelTraining:
             "time_weight_decay": self.search_cfg.TimeWeightDecay,
         }
 
-    def _build_similar_items_query(
-        self,
-        request_item: TestItemIndexData,
-        exclude_issue_type: str = "",
-    ) -> dict[str, Any]:
-        query = self.query_builder.build(
-            request_item,
-            number_of_log_lines=-1,
-            min_should_match=self.search_cfg.MinShouldMatch,
-            min_logs_to_match="1",
-            filter_no_defect=self.filter_no_defect,
-            exclude_issue_type=exclude_issue_type,
-        )
-        if not query:
-            return {}
-        self._add_launch_boosts(query, request_item)
-        return add_start_time_decay(query, request_item.start_time, self.search_cfg.TimeWeightDecay)
-
-    def _add_launch_boosts(self, query: dict[str, Any], request_item: TestItemIndexData) -> None:
-        """Add the launch boosts production search uses, without its launch filtering.
-
-        Whether the current launch is excluded is decided by the analyzer mode at runtime only, so the training data
-        keeps Test Items of all launches.
-
-        :param query: Query to add boosts to
-        :param request_item: Request Test Item
-        """
-        launch_name = request_item.launch_name or ""
-        launch_id = request_item.launch_id
-        if self.model_type is ModelType.suggestion:
-            add_launch_name_boost(query, launch_name, self.launch_boost)
-            if self.launch_boost:
-                add_launch_id_boost(query, launch_id, 1 / self.launch_boost)
-        else:
-            add_launch_name_and_id_boost(query, launch_name, launch_id, self.launch_boost)
-
-    def _search_similar_items(
-        self, project_id: int, queries: list[dict[str, Any]]
-    ) -> list[list[Hit[TestItemIndexData]]]:
-        """Search for similar Test Items by several queries in batches of multi searches.
-
-        :param project_id: The project identifier
-        :param queries: Queries, an empty query means there is nothing to search by
-        :return: Found Test Items, one list per query, aligned with `queries`
-        """
-        results: list[list[Hit[TestItemIndexData]]] = [[] for _ in queries]
-        positions = [position for position, query in enumerate(queries) if query]
-        found_hits = self.os_client.msearch_batched(
-            project_id, [queries[position] for position in positions], self.search_cfg.AnalysisQueryBatchSize
-        )
-        for position, hits in zip(positions, found_hits):
-            results[position] = hits
-        return results
-
     def _collect_similar_hits(
         self,
         project_id: int,
@@ -644,35 +577,32 @@ class AnalysisModelTraining:
         :param requests: Request Test Items with their positive issue types
         :return: Found Test Items, one list per request Test Item, aligned with `requests`
         """
-        queries = [self._build_similar_items_query(request_item) for request_item, _ in requests]
-        results = self._search_similar_items(project_id, queries)
+        results = self.db_access.find_similar_items_for_training(
+            project_id, self.model_type, [(request_item, "") for request_item, _ in requests]
+        )
 
         extra_positions: list[int] = []
-        extra_queries: list[dict[str, Any]] = []
+        extra_requests: list[tuple[TestItemIndexData, str]] = []
         for position, ((request_item, positive_issue_type), hits) in enumerate(zip(requests, results)):
-            if not queries[position]:
-                continue
             issue_types = {normalize_issue_type(hit.source.issue_type) for hit in hits if hit.source.issue_type}
             if positive_issue_type and (not issue_types or issue_types == {positive_issue_type}):
                 extra_positions.append(position)
-                extra_queries.append(
-                    self._build_similar_items_query(request_item, exclude_issue_type=positive_issue_type)
-                )
+                extra_requests.append((request_item, positive_issue_type))
 
-        for position, extra_hits in zip(extra_positions, self._search_similar_items(project_id, extra_queries)):
-            hits_by_id: dict[str, Hit[TestItemIndexData]] = {}
-            for hit in results[position] + extra_hits:
-                hits_by_id[str(hit.source.test_item_id)] = hit
-            results[position] = list(hits_by_id.values())
+        if extra_requests:
+            extra_results = self.db_access.find_similar_items_for_training(project_id, self.model_type, extra_requests)
+            for position, extra_hits in zip(extra_positions, extra_results):
+                hits_by_id: dict[str, Hit[TestItemIndexData]] = {}
+                for hit in results[position] + extra_hits:
+                    hits_by_id[str(hit.source.test_item_id)] = hit
+                results[position] = list(hits_by_id.values())
         return results
 
     def _query_data(self, projects: list[int]) -> list[TrainingEntry[TestItemIndexData]]:
         data: list[TrainingEntry[TestItemIndexData]] = []
-        query = build_issue_history_query(self.app_config.esChunkNumber, ITEM_FIELDS_TO_RETRIEVE)
-
         for project_id in projects:
-            for hit in self.os_client.search(project_id, query) or []:
-                entry = build_entry_from_item(project_id, hit.source)
+            for test_item in self.db_access.iter_items_with_issue_history(project_id, ITEM_FIELDS_TO_RETRIEVE):
+                entry = build_entry_from_item(project_id, test_item)
                 if entry:
                     data.append(entry)
         return data
@@ -829,7 +759,7 @@ class AnalysisModelTraining:
         baseline_model = os.path.basename(self.baseline_folder) if self.baseline_folder else ""
         new_model_folder = f"{project_info.model_type.name}_model/{model_name}/"
 
-        LOGGER.info(f'Train "{self.model_type.name}" model using class: {self.model_class}')
+        LOGGER.info(f'Train "{self.model_type.name}" model using class: {self.model_class.__name__}')
         new_model = self.model_class(
             object_saving.create(self.app_config, project_id=project_info.project, path=new_model_folder),
             features=self.features,
@@ -866,13 +796,13 @@ class AnalysisModelTraining:
         if not bad_data:
             LOGGER.debug(f"Baseline test results {baseline_model_results}")
             LOGGER.debug(f"New model test results {new_model_results}")
-            p_values = []
+            p_values: list[float] = []
             new_metrics_better = True
             for metric, metric_results in new_model_results.items():
                 info_dict = train_log_info[metric]
                 fill_metric_stats(baseline_model_results[metric], metric_results, info_dict)
                 p_value = info_dict["p_value"]
-                p_values.append(p_value)
+                p_values.append(float(p_value))
                 mean_metric = info_dict["new_model_mean_metric"]
                 baseline_mean_metric = info_dict["baseline_mean_metric"]
                 new_metrics_better = new_metrics_better and mean_metric > baseline_mean_metric and mean_metric >= 0.4

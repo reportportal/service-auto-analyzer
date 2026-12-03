@@ -23,9 +23,9 @@ import numpy as np
 from sklearn.feature_extraction.text import CountVectorizer
 
 from app.commons import clustering, log_merger, logging, request_factory
+from app.commons.db_access import ClusterHit, DbAccess
 from app.commons.model import TestItemIndexData
 from app.commons.model.clustering import ClusterInfo, ClusterLog, ClusterResult, LaunchInfoForClustering
-from app.commons.model.db import Hit
 from app.commons.model.launch_objects import (
     ApplicationConfig,
     SearchConfig,
@@ -33,20 +33,15 @@ from app.commons.model.launch_objects import (
 from app.commons.model.processing import Reply
 from app.commons.model.test_item_index import (
     LogClusterData,
-    LogData,
     MergedLogData,
     MergedLogsClusterData,
 )
-from app.commons.os_client import OsClient
+from app.commons.os_db_access import OsDbAccess
 from app.commons.prepared_log import PreparedLogMessageClustering
-from app.commons.query_builder import LOGS_PATH, MERGED_LOGS_PATH, build_cluster_similar_items_query
+from app.commons.query_builder import LOGS_PATH, MERGED_LOGS_PATH
 from app.utils import text_processing, utils
 
 LOGGER = logging.getLogger("analyzerApp.clusterService")
-
-# Single and merged logs are searched in one multi search, a found log is read as the type it validates against:
-# `LogData` has `log_id`, `MergedLogData` has `log_ids`
-ClusterHit = Hit[TestItemIndexData, LogData | MergedLogData]
 
 
 def get_number_of_log_lines(merged: bool, launch_info: LaunchInfoForClustering) -> int:
@@ -361,37 +356,24 @@ def gather_cluster_results(
 class ClusterService:
     app_config: ApplicationConfig
     search_cfg: SearchConfig
-    os_client: OsClient
+    db_access: DbAccess
 
     def __init__(
-        self, app_config: ApplicationConfig, search_cfg: SearchConfig, *, os_client: Optional[OsClient] = None
+        self, app_config: ApplicationConfig, search_cfg: SearchConfig, *, db_access: Optional[DbAccess] = None
     ) -> None:
         """Initialize ClusterService
 
         :param app_config: Application configuration object
         :param search_cfg: Search configuration object
-        :param os_client: Optional OsClient instance. If not provided, a new one will be created.
+        :param db_access: Optional data access. If not provided, an OpenSearch one will be created.
         """
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.os_client = os_client or OsClient(app_config=self.app_config)
+        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
 
-    def _build_search_similar_items_query(
-        self,
-        queried_log: ClusterLog,
-        launch_info: LaunchInfoForClustering,
-        min_should_match: str = "95%",
-    ) -> dict[str, Any]:
-        """Build a query to find Test Items with logs, which can join the cluster of the given log."""
-        return build_cluster_similar_items_query(
-            queried_log,
-            launch_info,
-            self.search_cfg,
-            min_should_match=min_should_match,
-        )
-
+    @staticmethod
     def _collect_similar_logs(
-        self, log: ClusterLog, launch_info: LaunchInfoForClustering, hits: list[ClusterHit]
+        log: ClusterLog, launch_info: LaunchInfoForClustering, hits: list[ClusterHit]
     ) -> dict[int, ClusterLog]:
         """Collect found logs, which can join the cluster of the given log.
 
@@ -440,8 +422,8 @@ class ClusterService:
     ) -> dict[int, ClusterInfo]:
         """Find clusters of previous launches, which groups of the launch logs can join.
 
-        Group queries do not depend on each other, so they are sent in batches of multi searches. Each query returns
-        only its best scored Test Items, not all matching ones, so the cost does not grow with the index size.
+        Group searches do not depend on each other, so they are sent together. Each search returns only the best
+        matching Test Items, not all matching ones, so the cost does not grow with the storage size.
 
         :param groups: Groups of the launch logs: group index mapped to indexes of its logs in `logs`
         :param logs: Logs of the launch
@@ -450,22 +432,14 @@ class ClusterService:
         :return: Group index mapped to the found cluster, only for groups which found one
         """
         planned: list[tuple[int, ClusterLog, float]] = []
-        queries: list[dict[str, Any]] = []
         for global_group_idx, global_group in groups.items():
             log = logs[global_group[0]]
             min_should_match = utils.calculate_threshold_for_text(log.message, min_match_threshold)
             planned.append((global_group_idx, log, min_should_match))
-            queries.append(
-                self._build_search_similar_items_query(
-                    log,
-                    launch_info,
-                    min_should_match=text_processing.prepare_es_min_should_match(min_should_match),
-                )
-            )
 
         additional_clusters: dict[int, ClusterInfo] = {}
-        found_hits = self.os_client.msearch_batched(
-            launch_info.project, queries, self.search_cfg.AnalysisQueryBatchSize, ClusterHit
+        found_hits = self.db_access.find_cluster_candidates(
+            launch_info, [(log, min_should_match) for _, log, min_should_match in planned]
         )
         for (global_group_idx, log, min_should_match), hits in zip(planned, found_hits):
             similar_logs = self._collect_similar_logs(log, launch_info, hits)
@@ -537,7 +511,7 @@ class ClusterService:
                         f"Cluster Id: {result.clusterId}; Cluster message: '{result.clusterMessage}'; Log IDs: "
                         + str(result.logIds)
                     )
-                self.os_client.bulk_update_cluster_info(
+                self.db_access.update_cluster_info(
                     launch_info.project,
                     db_updates,
                     merged_updates=merged_db_updates,

@@ -18,6 +18,7 @@ from time import monotonic
 from typing import Optional
 
 from app.commons import logging, request_factory
+from app.commons.db_access import DbAccess
 from app.commons.model.handler import AnalysisContext, AnalysisHandler
 from app.commons.model.launch_objects import (
     AnalysisResult,
@@ -30,7 +31,7 @@ from app.commons.model.processing import Reply, ReplyType, to_json_list
 from app.commons.model.test_item_index import TestItemIndexData
 from app.commons.model_chooser import ModelChooser
 from app.commons.namespace_finder import NamespaceFinder
-from app.commons.os_client import OsClient
+from app.commons.os_db_access import OsDbAccess
 from app.service.analysis import (
     AnyTestHashHandler,
     BoostingHandler,
@@ -65,7 +66,7 @@ class AutoAnalyzerService:
 
     app_config: ApplicationConfig
     search_cfg: SearchConfig
-    os_client: OsClient
+    db_access: DbAccess
     namespace_finder: NamespaceFinder
     model_chooser: ModelChooser
     chain: AnalysisHandler
@@ -75,13 +76,13 @@ class AutoAnalyzerService:
         model_chooser: ModelChooser,
         app_config: ApplicationConfig,
         search_cfg: SearchConfig,
-        os_client: Optional[OsClient] = None,
+        db_access: Optional[DbAccess] = None,
         namespace_finder: Optional[NamespaceFinder] = None,
     ) -> None:
         self.search_cfg = search_cfg
         self.model_chooser = model_chooser
         self.app_config = app_config
-        self.os_client = os_client or OsClient(app_config=self.app_config)
+        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
         self.namespace_finder = namespace_finder or NamespaceFinder(app_config)
         self.chain = self._build_chain()
 
@@ -91,12 +92,12 @@ class AutoAnalyzerService:
         :return: The first handler of the chain
         """
         chain: AnalysisHandler = BoostingHandler(
-            self.model_chooser, self.app_config, self.search_cfg, self.os_client, self.namespace_finder
+            self.model_chooser, self.app_config, self.search_cfg, self.db_access, self.namespace_finder
         )
         if self.search_cfg.HashMatchAnyTest:
-            chain = AnyTestHashHandler(self.search_cfg, self.os_client, next_handler=chain)
+            chain = AnyTestHashHandler(self.search_cfg, self.db_access, next_handler=chain)
         if self.search_cfg.HashMatchSameTest:
-            chain = SameTestHashHandler(self.search_cfg, self.os_client, next_handler=chain)
+            chain = SameTestHashHandler(self.search_cfg, self.db_access, next_handler=chain)
         return chain
 
     def _should_stop_processing(self, test_items_processed: int) -> bool:

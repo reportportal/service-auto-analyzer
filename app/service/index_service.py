@@ -19,11 +19,12 @@ from time import monotonic
 from typing import Optional
 
 from app.commons import logging, request_factory
+from app.commons.db_access import DbAccess
 from app.commons.model.launch_objects import ApplicationConfig, DefectUpdate, ItemUpdate, Launch
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.processing import Reply, ReplyType
 from app.commons.model.test_item_index import TestItemHistoryData, TestItemIndexData
-from app.commons.os_client import OsClient
+from app.commons.os_db_access import OsDbAccess
 
 LOGGER = logging.getLogger("analyzerApp.indexService")
 
@@ -63,16 +64,16 @@ class IndexService:
     """Service for indexing launches and managing launch-related data in OpenSearch"""
 
     app_config: ApplicationConfig
-    os_client: OsClient
+    db_access: DbAccess
 
-    def __init__(self, app_config: ApplicationConfig, *, os_client: Optional[OsClient] = None):
+    def __init__(self, app_config: ApplicationConfig, *, db_access: Optional[DbAccess] = None):
         """Initialize IndexService
 
         :param app_config: Application configuration object
-        :param os_client: Optional OsClient instance. If not provided, a new one will be created.
+        :param db_access: Optional data access. If not provided, an OpenSearch one will be created.
         """
         self.app_config = app_config
-        self.os_client = os_client or OsClient(app_config=self.app_config)
+        self.db_access = db_access or OsDbAccess(self.app_config)
 
     def index_logs(self, launches: list[Launch]) -> Optional[list[Reply]]:
         """Index launches grouped by project using Test Item-centric documents.
@@ -103,14 +104,14 @@ class IndexService:
             )
             project_test_items[launch.project].extend(prepared_items)
             defects_per_project[launch.project] += sum(
-                1 for item in prepared_items if item.issue_type and not item.issue_type.startswith("ti")
+                1 for item in prepared_items if not (item.issue_type or "ti").startswith("ti")
             )
 
         indexed_count = 0
         any_errors = False
 
         for project_id, test_items in project_test_items.items():
-            response = self.os_client.bulk_index(project_id, test_items)
+            response = self.db_access.index_test_items(project_id, test_items)
             indexed_count += response.took  # `took` holds the number of indexed documents
             any_errors = any_errors or response.errors
 
@@ -180,7 +181,7 @@ class IndexService:
         failed_test_items: set[str] = set()
         defect_num = 0
         if history_updates:
-            response = self.os_client.bulk_update_issue_history(project_id, history_updates)
+            response = self.db_access.update_issue_history(project_id, history_updates)
             defect_num = response.took
             if response.errors and not response.failed_ids:
                 # The whole request failed, e.g. the index does not exist, so nothing was updated

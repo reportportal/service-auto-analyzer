@@ -25,12 +25,12 @@ import scipy.stats as stats
 from sklearn.model_selection import train_test_split
 
 from app.commons import logging, object_saving
+from app.commons.db_access import DbAccess
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
-from app.commons.os_client import OsClient
-from app.commons.query_builder import build_issue_history_query
+from app.commons.os_db_access import OsDbAccess
 from app.ml.models import CustomDefectTypeModel, DefectTypeModel
 from app.ml.models.defect_type_model import DATA_FIELD
 from app.ml.training import (
@@ -253,7 +253,7 @@ def build_entries_from_item(test_item: TestItemIndexData) -> list[TrainingEntry[
 class DefectTypeModelTraining:
     app_config: ApplicationConfig
     search_cfg: SearchConfig
-    os_client: OsClient
+    db_access: DbAccess
     baseline_model: Optional[DefectTypeModel] = None
     model_chooser: Optional[ModelChooser]
     model_class: Type[DefectTypeModel]
@@ -265,16 +265,15 @@ class DefectTypeModelTraining:
         model_chooser: Optional[ModelChooser] = None,
         model_class: Optional[Type[DefectTypeModel]] = None,
         *,
-        os_client: Optional[OsClient] = None,
+        db_access: Optional[DbAccess] = None,
     ) -> None:
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.os_client = os_client or OsClient(app_config=app_config)
+        self.db_access = db_access or OsDbAccess(app_config, search_cfg)
         if search_cfg.GlobalDefectTypeModelFolder:
-            self.baseline_model = DefectTypeModel(
-                object_saving.create_filesystem(search_cfg.GlobalDefectTypeModelFolder)
-            )
-            self.baseline_model.load_model()
+            baseline_model = DefectTypeModel(object_saving.create_filesystem(search_cfg.GlobalDefectTypeModelFolder))
+            baseline_model.load_model()
+            self.baseline_model = baseline_model
         self.model_chooser = model_chooser
         self.model_class = model_class if model_class else CustomDefectTypeModel
 
@@ -283,11 +282,9 @@ class DefectTypeModelTraining:
     ) -> list[TrainingEntry[str]]:
         data: list[TrainingEntry[str]] = []
         start_time = monotonic()
-        query = build_issue_history_query(self.app_config.esChunkNumber, ITEM_FIELDS_TO_RETRIEVE)
-
         for project in projects:
-            for hit in self.os_client.search(project, query) or []:
-                data.extend(build_entries_from_item(hit.source))
+            for test_item in self.db_access.iter_items_with_issue_history(project, ITEM_FIELDS_TO_RETRIEVE):
+                data.extend(build_entries_from_item(test_item))
 
         LOGGER.debug(f"Data gathered: {len(data)}")
         if stat_data_storage:
@@ -319,7 +316,7 @@ class DefectTypeModelTraining:
             baseline_model_folder = ""
         new_model_folder = f"{project_info.model_type.name}_model/{model_name}/"
 
-        LOGGER.info(f'Train "{ModelType.defect_type.name}" model using class: {self.model_class}')
+        LOGGER.info(f'Train "{ModelType.defect_type.name}" model using class: {self.model_class.__name__}')
         new_model = self.model_class(
             object_saving.create(self.app_config, project_info.project, new_model_folder),
             n_estimators=self.search_cfg.DefectTypeModelNumEstimators,

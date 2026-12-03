@@ -18,13 +18,14 @@ from unittest import mock
 
 import pytest
 
+from app.commons.db_access import DbAccess
 from app.commons.model.db import Hit
 from app.commons.model.handler import AnalysisContext
 from app.commons.model.launch_objects import AnalyzerConf, Launch, LaunchAnalysisStats, Log, TestItem
 from app.commons.model.ml import ModelType
 from app.commons.model.processing import Reply, ReplyType
 from app.commons.model.test_item_index import TestItemIndexData
-from app.service.analysis.boosting_handler import ANALYSIS_QUERY_SIZE, BoostingHandler, split_no_defect_candidates
+from app.service.analysis.boosting_handler import split_no_defect_candidates
 from app.service.auto_analyzer_service import AutoAnalyzerService, prepare_request_items_for_launch
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
 from test.replies import payload
@@ -85,26 +86,6 @@ def get_ids(hits: list[Hit[TestItemIndexData]]) -> list[str]:
 
 def get_no_defect_ids(no_defect_results: Optional[tuple[TestItemIndexData, list[Hit[TestItemIndexData]]]]):
     return get_ids(no_defect_results[1]) if no_defect_results else None
-
-
-def test_analysis_query_includes_no_defect_items():
-    launch = build_launch(1)
-    request_items = prepare_request_items_for_launch(launch)
-    os_client = mock.Mock()
-    os_client.msearch_grouped.return_value = iter([[]])
-    handler = BoostingHandler(mock.Mock(), APP_CONFIG, DEFAULT_SEARCH_CONFIG, os_client, mock.Mock())
-
-    handler._query_candidates_for_launch(launch, request_items)
-
-    os_client.msearch_grouped.assert_called_once()
-    queries = os_client.msearch_grouped.call_args.args[1]
-    assert len(queries) == 2
-    query = queries[1]
-    query_text = json.dumps(query)
-    assert '"nd*"' not in query_text
-    assert '"ti*"' in query_text
-    assert query["size"] == ANALYSIS_QUERY_SIZE
-    assert ANALYSIS_QUERY_SIZE == 30
 
 
 @pytest.mark.parametrize(
@@ -170,9 +151,7 @@ def test_split_no_defect_candidates_without_test_case_hash():
     assert no_defect_results is None
 
 
-def build_service(
-    hits: list[Hit[TestItemIndexData]], predictions: list[tuple[list[int], list[list[float]]]]
-) -> tuple[AutoAnalyzerService, mock.Mock, mock.Mock]:
+def build_service(hits: list[Hit[TestItemIndexData]], predictions: list[Any]) -> tuple[AutoAnalyzerService, mock.Mock]:
     boosting_model = mock.Mock()
     boosting_model.feature_ids = [2, 3]
     boosting_model.is_custom = False
@@ -184,12 +163,12 @@ def build_service(
     model_chooser.choose_model.side_effect = lambda project_id, model_type, **_: (
         boosting_model if model_type is ModelType.auto_analysis else defect_type_model
     )
-    os_client = mock.Mock()
-    os_client.msearch_grouped.return_value = iter([hits])
+    db_access = mock.Mock(spec=DbAccess)
+    db_access.iter_analysis_candidates.return_value = iter([(0, hits)])
     namespace_finder = mock.Mock()
     namespace_finder.get_chosen_namespaces.return_value = {}
     service = AutoAnalyzerService(
-        model_chooser, APP_CONFIG, DEFAULT_SEARCH_CONFIG, os_client=os_client, namespace_finder=namespace_finder
+        model_chooser, APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access=db_access, namespace_finder=namespace_finder
     )
     return service, boosting_model
 

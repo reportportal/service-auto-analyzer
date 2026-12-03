@@ -18,6 +18,7 @@ from time import monotonic
 from typing import Any, Optional
 
 from app.commons import logging
+from app.commons.db_access import DbAccess
 from app.commons.model.db import Hit
 from app.commons.model.handler import AnalysisContext, AnalysisHandler, HandlerResult
 from app.commons.model.launch_objects import (
@@ -31,21 +32,11 @@ from app.commons.model.launch_objects import (
 from app.commons.model.test_item_index import TestItemIndexData
 from app.commons.model_chooser import ModelChooser
 from app.commons.namespace_finder import NamespaceFinder
-from app.commons.os_client import OsClient
-from app.commons.query_builder import (
-    DEFAULT_ITEM_QUERY_SIZE,
-    AutoAnalysisQueryBuilder,
-    add_constraints_for_launches_into_query,
-    add_start_time_decay,
-)
 from app.commons.similarity_filter import SimilarityFilter, choose_message_fields
 from app.ml.predictor import AutoAnalysisPredictor, PredictionResult
 from app.utils import utils
 
 LOGGER = logging.getLogger("analyzerApp.boostingHandler")
-
-# "No Defect" Test Items are found along with the regular candidates and take their places in search results
-ANALYSIS_QUERY_SIZE = DEFAULT_ITEM_QUERY_SIZE * 3 // 2
 
 SearchResults = tuple[TestItemIndexData, list[Hit[TestItemIndexData]]]
 
@@ -114,18 +105,16 @@ class BoostingHandler(AnalysisHandler):
     name = "boosting"
     app_config: ApplicationConfig
     search_cfg: SearchConfig
-    launch_boost: float
     model_chooser: ModelChooser
-    os_client: OsClient
+    db_access: DbAccess
     namespace_finder: NamespaceFinder
-    query_builder: AutoAnalysisQueryBuilder
 
     def __init__(
         self,
         model_chooser: ModelChooser,
         app_config: ApplicationConfig,
         search_cfg: SearchConfig,
-        os_client: OsClient,
+        db_access: DbAccess,
         namespace_finder: NamespaceFinder,
         next_handler: Optional[AnalysisHandler] = None,
     ) -> None:
@@ -134,18 +123,16 @@ class BoostingHandler(AnalysisHandler):
         :param model_chooser: Chooser of the global or custom boosting model of a project
         :param app_config: Application configuration
         :param search_cfg: Search configuration
-        :param os_client: OpenSearch client
+        :param db_access: Data access
         :param namespace_finder: Finder of the chosen namespaces of a project
         :param next_handler: Handler to pass the Test Items to which have no positive predictions
         """
         super().__init__(next_handler)
         self.search_cfg = search_cfg
-        self.launch_boost = abs(search_cfg.BoostLaunch)
         self.model_chooser = model_chooser
         self.app_config = app_config
-        self.os_client = os_client
+        self.db_access = db_access
         self.namespace_finder = namespace_finder
-        self.query_builder = AutoAnalysisQueryBuilder(self.search_cfg)
 
     def _get_config_for_boosting(self, analyzer_config: AnalyzerConf) -> dict[str, Any]:
         return {
@@ -156,31 +143,6 @@ class BoostingHandler(AnalysisHandler):
             "boosting_model": self.search_cfg.BoostModelFolder,
             "time_weight_decay": self.search_cfg.TimeWeightDecay,
         }
-
-    def _get_min_should_match_setting(self, launch: Launch) -> str:
-        if launch.analyzerConfig.minShouldMatch > 0:
-            return f"{launch.analyzerConfig.minShouldMatch}%"
-        return self.search_cfg.MinShouldMatch
-
-    def _build_item_query(self, launch: Launch, request_item: TestItemIndexData) -> dict[str, Any]:
-        """Build a query to search for Test Items similar to the request one by all its logs.
-
-        :param launch: Launch being analyzed
-        :param request_item: Request Test Item
-        :return: OpenSearch query, or an empty dict if the request Test Item has no logs to search by
-        """
-        query = self.query_builder.build(
-            request_item,
-            number_of_log_lines=launch.analyzerConfig.numberOfLogLines,
-            min_should_match=self._get_min_should_match_setting(launch),
-            min_logs_to_match="100%" if launch.analyzerConfig.allMessagesShouldMatch else "1",
-            filter_no_defect=False,
-            size=ANALYSIS_QUERY_SIZE,
-        )
-        if not query:
-            return {}
-        query = add_constraints_for_launches_into_query(query, launch, self.launch_boost)
-        return add_start_time_decay(query, request_item.start_time, self.search_cfg.TimeWeightDecay)
 
     def _create_similarity_filter(self, analyzer_config: AnalyzerConf) -> SimilarityFilter:
         min_similarity = utils.find_min_should_match_threshold(analyzer_config, self.search_cfg) / 100
@@ -206,9 +168,7 @@ class BoostingHandler(AnalysisHandler):
         request_item, hits = search_results
         required_log_indices = None
         if launch.analyzerConfig.allMessagesShouldMatch:
-            required_log_indices = self.query_builder.select_log_indices(
-                request_item, launch.analyzerConfig.numberOfLogLines
-            )
+            required_log_indices = self.db_access.get_searched_log_indices(launch, request_item)
         filtered_results = similarity_filter.filter(search_results, required_log_indices)
         removed = len(hits) - len(filtered_results[1])
         if removed:
@@ -224,62 +184,35 @@ class BoostingHandler(AnalysisHandler):
         request_items: list[TestItemIndexData],
         max_batch_size: Optional[int] = None,
     ) -> list[SearchResults]:
-        """Query candidates for a whole launch, one query per request Test Item, batching queries across Test Items.
+        """Query candidates for a whole launch, searching for several request Test Items at once.
 
-        One `msearch` per test item leaves OpenSearch with only a handful of queries to run
-        concurrently and pays a full round trip each time. Batching keeps the request count
-        proportional to the query count instead of the test item count.
+        Batching keeps the request count to the storage proportional to the number of batches instead of the number
+        of Test Items.
 
-        Batch size is a memory trade, not just a round-trip one: every query in a batch holds its
-        full response until the batch is consumed, and a Test Item response carries its matched
-        logs. Past roughly 20 queries the round-trip saving flattens while the memory held per
-        request keeps growing linearly, so `AnalysisQueryBatchSize` defaults there.
+        Batch size is a memory trade, not just a round-trip one: every request Test Item in a batch holds its found
+        Test Items until the batch is consumed, and a found Test Item carries its matched logs. Past roughly 20 Test
+        Items the round-trip saving flattens while the memory held per request keeps growing linearly, so
+        `AnalysisQueryBatchSize` defaults there.
 
         :param launch: Launch being analyzed
         :param request_items: Prepared request Test Items
-        :param max_batch_size: Queries per `msearch`; defaults to `AnalysisQueryBatchSize`
+        :param max_batch_size: Request Test Items searched at once; defaults to `AnalysisQueryBatchSize`
         :return: Request Test Items with the Test Items found for them, aligned with `request_items`
         """
         if max_batch_size is None:
             max_batch_size = self.search_cfg.AnalysisQueryBatchSize
-        plan: list[int] = []
-        all_queries: list[dict[str, Any]] = []
-        for item_index, request_item in enumerate(request_items):
-            query = self._build_item_query(launch, request_item)
-            if not query:
-                continue
-            plan.append(item_index)
-            all_queries.append({})
-            all_queries.append(query)
-
         similarity_filter = self._create_similarity_filter(launch.analyzerConfig)
         results: list[SearchResults] = [(request_item, []) for request_item in request_items]
-
-        # Each query contributes a header and a body to `all_queries`, so a chunk of `chunk`
-        # entries corresponds to `chunk // 2` entries of `plan`.
-        chunk = max_batch_size * 2
-        for offset in range(0, len(all_queries), chunk):
-            planned = plan[offset // 2 : (offset + chunk) // 2]
-            consumed = 0
-            for item_index, hits in zip(
-                planned, self.os_client.msearch_grouped(launch.project, all_queries[offset : offset + chunk])
-            ):
-                consumed += 1
-                results[item_index] = self._filter_by_similarity(
-                    launch, similarity_filter, (request_items[item_index], hits)
-                )
-            if consumed < len(planned):
-                LOGGER.warning(
-                    "Got %d responses for %d queries in project %s, %d test items were not analyzed",
-                    consumed,
-                    len(planned),
-                    str(launch.project),
-                    len(planned) - consumed,
-                )
+        # Every group is filtered as it arrives, so only one batch of unfiltered responses is held at a time
+        for item_index, hits in self.db_access.iter_analysis_candidates(launch, request_items, max_batch_size):
+            results[item_index] = self._filter_by_similarity(
+                launch, similarity_filter, (request_items[item_index], hits)
+            )
         return results
 
+    @staticmethod
     def _to_candidates(
-        self, launch: Launch, results_per_test_item: list[SearchResults], time_processed: float
+        launch: Launch, results_per_test_item: list[SearchResults], time_processed: float
     ) -> list[AnalysisCandidate]:
         candidates = []
         for search_results in results_per_test_item:
@@ -299,8 +232,9 @@ class BoostingHandler(AnalysisHandler):
             )
         return candidates
 
+    @staticmethod
     def _predict_best(
-        self, context: AnalysisContext, predictor: AutoAnalysisPredictor, candidate: AnalysisCandidate
+        context: AnalysisContext, predictor: AutoAnalysisPredictor, candidate: AnalysisCandidate
     ) -> Optional[PredictionResult]:
         """Choose the best positive prediction for a request Test Item.
 

@@ -12,9 +12,10 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 from time import monotonic
-from typing import Any, Optional
+from typing import Optional
 
 from app.commons import logging
+from app.commons.db_access import DbAccess
 from app.commons.model.launch_objects import (
     ApplicationConfig,
     SearchConfig,
@@ -22,8 +23,8 @@ from app.commons.model.launch_objects import (
     SearchLogs,
 )
 from app.commons.model.processing import Reply, to_json_list
-from app.commons.os_client import OsClient
-from app.commons.query_builder import build_search_logs_query
+from app.commons.model.test_item_index import LogData, TestItemIndexData
+from app.commons.os_db_access import OsDbAccess
 from app.utils import text_processing, utils
 
 LOGGER = logging.getLogger("analyzerApp.searchService")
@@ -52,24 +53,20 @@ def prepare_log_messages_for_search(search_req: SearchLogs) -> list[str]:
 class SearchService:
     app_config: ApplicationConfig
     search_cfg: SearchConfig
-    os_client: OsClient
+    db_access: DbAccess
 
     def __init__(
-        self, app_config: ApplicationConfig, search_cfg: SearchConfig, *, os_client: Optional[OsClient] = None
+        self, app_config: ApplicationConfig, search_cfg: SearchConfig, *, db_access: Optional[DbAccess] = None
     ):
         """Initialize SearchService
 
         :param app_config: Application configuration object
         :param search_cfg: Search configuration object
-        :param os_client: Optional OsClient instance. If not provided, a new one will be created.
+        :param db_access: Optional data access. If not provided, an OpenSearch one will be created.
         """
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.os_client = os_client or OsClient(app_config=self.app_config)
-
-    def _build_search_query(self, search_req: SearchLogs, log_messages: list[str]) -> dict[str, Any]:
-        """Build search query for Test Item-centric index."""
-        return build_search_logs_query(search_req, log_messages, self.app_config.esChunkNumber, self.search_cfg)
+        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
 
     def search_logs(self, search_req: SearchLogs) -> list[Reply]:
         """Search for logs similar to the given logs.
@@ -88,8 +85,7 @@ class SearchService:
         if not log_messages:
             return []
 
-        query = self._build_search_query(search_req, log_messages)
-        search_results = list(self.os_client.search(search_req.projectId, query) or [])
+        search_results = self.db_access.search_for_similar_logs(search_req, log_messages)
         if not search_results:
             return []
 
@@ -103,17 +99,21 @@ class SearchService:
             " ".join(text_processing.get_potential_status_codes(message)) for message in log_messages
         ]
 
-        candidates: list[tuple[Any, list[tuple[Any, str]], list[str]]] = []
+        candidates: list[tuple[TestItemIndexData, list[tuple[LogData, str]], list[str]]] = []
         joined_item_messages_list: list[str] = []
         for hit in search_results:
             source = hit.source
             if not source.logs:
                 continue
             logs_sorted = sorted(source.logs, key=lambda log: log.log_order if log.log_order else int(log.log_id))
-            logs_with_messages = [(log, log.message) for log in logs_sorted if log.message and log.message.strip()]
+            logs_with_messages: list[tuple[LogData, str]] = []
+            for sorted_log in logs_sorted:
+                message = sorted_log.message
+                if message and message.strip():
+                    logs_with_messages.append((sorted_log, message))
             if not logs_with_messages:
                 continue
-            log_messages_sorted: list[str] = [message for _, message in logs_with_messages if message]
+            log_messages_sorted = [message for _, message in logs_with_messages]
             joined_item_messages = "\n".join(log_messages_sorted)
             candidates.append((source, logs_with_messages, log_messages_sorted))
             joined_item_messages_list.append(joined_item_messages)
@@ -137,9 +137,9 @@ class SearchService:
             sim_idx = utils.get_max_similarity_idx(per_log_similarity)
             if sim_idx is None:
                 continue
-            best_log = logs_with_messages[sim_idx][0]
+            best_log, best_message = logs_with_messages[sim_idx]
 
-            request_similarity = text_processing.calculate_text_similarity(best_log.message, log_messages)
+            request_similarity = text_processing.calculate_text_similarity(best_message, log_messages)
             best_request_similarity = 0.0
             best_request_index = None
             if request_similarity:

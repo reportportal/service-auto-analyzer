@@ -2,11 +2,13 @@ from unittest import mock
 
 import pytest
 
+from app.commons.db_access import DbAccess
 from app.commons.model.db import Hit
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemHistoryData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
 from app.commons.os_client import OsClient
+from app.commons.os_db_access import OsDbAccess
 from app.commons.query_builder import get_log_inner_hits_name
 from app.ml.training.train_analysis_model import METRIC, AnalysisModelTraining
 from app.utils import file_utils
@@ -73,7 +75,7 @@ def _make_search_config():
 
 
 @pytest.mark.parametrize("model_type", [ModelType.auto_analysis, ModelType.suggestion])
-def test_train_uses_os_client_and_issue_history(model_type: ModelType) -> None:
+def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> None:
     search_cfg = _make_search_config()
     object_saver = mock.Mock()
     object_saver.get_folder_objects.return_value = []
@@ -196,7 +198,7 @@ def test_train_uses_os_client_and_issue_history(model_type: ModelType) -> None:
     ]
     os_client.search = mock.Mock(side_effect=lambda _p, _r: iter(project_hits))
     os_client.msearch_grouped = mock.Mock(
-        side_effect=lambda _p, queries, _hit_type: iter([similar_hits] * (len(queries) // 2))
+        side_effect=lambda _p, bodies, _hit_type: iter([similar_hits] * (len(bodies) // 2))
     )
 
     training = AnalysisModelTraining(
@@ -204,7 +206,7 @@ def test_train_uses_os_client_and_issue_history(model_type: ModelType) -> None:
         search_cfg,
         model_type,
         model_chooser,
-        os_client=os_client,
+        db_access=OsDbAccess(APP_CONFIG, search_cfg, os_client=os_client),
     )
     training.namespace_finder.get_chosen_namespaces = mock.Mock(return_value={})
 
@@ -255,7 +257,7 @@ def test_unsupported_configured_features_are_excluded() -> None:
         search_cfg,
         ModelType.suggestion,
         ModelChooser(APP_CONFIG, search_cfg, object_saver=mock.Mock()),
-        os_client=mock.Mock(),
+        db_access=mock.Mock(spec=DbAccess),
     )
 
     assert training.baseline_model is None
@@ -292,7 +294,11 @@ def test_similar_items_are_searched_in_batches_with_second_round_for_negatives()
     model_chooser = ModelChooser(APP_CONFIG, search_cfg, object_saver=object_saver)
     os_client = OsClient(APP_CONFIG, os_client=mock.Mock())
     training = AnalysisModelTraining(
-        APP_CONFIG, search_cfg, ModelType.auto_analysis, model_chooser, os_client=os_client
+        APP_CONFIG,
+        search_cfg,
+        ModelType.auto_analysis,
+        model_chooser,
+        db_access=OsDbAccess(APP_CONFIG, search_cfg, os_client=os_client),
     )
 
     # Item 1 finds only Test Items of its own issue type, item 2 finds mixed ones, item 3 finds nothing

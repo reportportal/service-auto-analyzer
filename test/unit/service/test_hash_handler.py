@@ -15,9 +15,10 @@
 """Unit tests for the error hash handlers of the auto-analysis chain."""
 
 import json
-from typing import Any, Iterator, Optional
+from typing import Optional
 from unittest import mock
 
+from app.commons.db_access import DbAccess
 from app.commons.model.db import Hit
 from app.commons.model.handler import AnalysisContext
 from app.commons.model.launch_objects import AnalyzerConf, Launch, LaunchAnalysisStats, Log, TestItem
@@ -80,29 +81,36 @@ def build_hit(
     return Hit[TestItemIndexData].from_dict({"_id": str(test_item_id), "_score": None, "_source": source})
 
 
-def build_os_client(*groups: list[list[Hit]]) -> mock.Mock:
-    """Build an OpenSearch client mock returning the given hit groups, one list of groups per `msearch` call."""
-    os_client = mock.Mock()
-    calls = iter(groups)
+def build_db_access(*lookups: list[list[Hit]]) -> mock.Mock:
+    """Build a data access mock returning the given error hash lookups, one per call, and no boosting candidates.
 
-    def msearch_grouped(_project: Any, _queries: list[dict[str, Any]]) -> Iterator[list[Hit]]:
-        return iter(next(calls))
+    :param lookups: Found Test Items aligned with the request Test Items, one list of them per lookup
+    """
+    db_access = mock.Mock(spec=DbAccess)
+    db_access.find_items_by_error_hash.side_effect = list(lookups)
+    db_access.iter_analysis_candidates.side_effect = lambda *_args, **_kwargs: iter([])
+    return db_access
 
-    os_client.msearch_grouped.side_effect = msearch_grouped
-    return os_client
 
-
-def build_handler(os_client: mock.Mock, lookup_batch_size: int = 200) -> SameTestHashHandler:
-    return SameTestHashHandler(DEFAULT_SEARCH_CONFIG, os_client, lookup_batch_size=lookup_batch_size)
+def build_handler(db_access: mock.Mock, lookup_batch_size: int = 200) -> SameTestHashHandler:
+    return SameTestHashHandler(DEFAULT_SEARCH_CONFIG, db_access, lookup_batch_size=lookup_batch_size)
 
 
 def get_ids(items: list[TestItemIndexData]) -> list[int]:
     return [int(item.test_item_id) for item in items]
 
 
+def get_looked_up_ids(db_access: mock.Mock) -> list[list[int]]:
+    return [get_ids(call.args[1]) for call in db_access.find_items_by_error_hash.call_args_list]
+
+
+def get_analyzed_ids(db_access: mock.Mock) -> list[list[int]]:
+    return [get_ids(call.args[1]) for call in db_access.iter_analysis_candidates.call_args_list]
+
+
 def test_single_earlier_run_is_enough() -> None:
     launch = build_launch([1])
-    handler = build_handler(build_os_client([[build_hit(7, "pb001")]]))
+    handler = build_handler(build_db_access([[build_hit(7, "pb001")]]))
 
     results, remaining = handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
@@ -119,7 +127,7 @@ def test_agreeing_runs_take_the_newest_as_relevant_item() -> None:
         build_hit(8, "ab_custom", "2026-10-02 10:00:00"),
         build_hit(7, "ab_custom", "2026-10-01 10:00:00"),
     ]
-    handler = build_handler(build_os_client([hits]))
+    handler = build_handler(build_db_access([hits]))
 
     results, remaining = handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
@@ -129,7 +137,7 @@ def test_agreeing_runs_take_the_newest_as_relevant_item() -> None:
 
 def test_conflicting_runs_are_passed_on() -> None:
     launch = build_launch([1])
-    handler = build_handler(build_os_client([[build_hit(9, "pb001"), build_hit(8, "ab001")]]))
+    handler = build_handler(build_db_access([[build_hit(9, "pb001"), build_hit(8, "ab001")]]))
 
     results, remaining = handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
@@ -139,7 +147,7 @@ def test_conflicting_runs_are_passed_on() -> None:
 
 def test_items_without_earlier_runs_are_passed_on() -> None:
     launch = build_launch([1, 2])
-    handler = build_handler(build_os_client([[build_hit(7, "si001")], []]))
+    handler = build_handler(build_db_access([[build_hit(7, "si001")], []]))
 
     results, remaining = handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
@@ -149,7 +157,7 @@ def test_items_without_earlier_runs_are_passed_on() -> None:
 
 def test_runs_without_issue_type_are_passed_on() -> None:
     launch = build_launch([1])
-    handler = build_handler(build_os_client([[build_hit(7, "")]]))
+    handler = build_handler(build_db_access([[build_hit(7, "")]]))
 
     results, remaining = handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
@@ -157,73 +165,33 @@ def test_runs_without_issue_type_are_passed_on() -> None:
     assert get_ids(remaining) == [1]
 
 
-def test_items_without_test_case_hash_are_not_looked_up() -> None:
-    launch = build_launch([1, 2], test_case_hash=0)
-    os_client = build_os_client()
-    handler = build_handler(os_client)
-
-    results, remaining = handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
-
-    os_client.msearch_grouped.assert_not_called()
-    assert results == []
-    assert get_ids(remaining) == [1, 2]
-
-
-def test_items_without_error_hash_are_not_looked_up() -> None:
+def test_lookup_asks_for_the_latest_runs_of_the_same_test_case() -> None:
     launch = build_launch([1])
     items = prepare_request_items_for_launch(launch)
-    items[0].error_hash = None
-    os_client = build_os_client()
+    db_access = build_db_access([[]])
 
-    results, remaining = build_handler(os_client).handle(build_context(launch), items)
+    build_handler(db_access).handle(build_context(launch), items)
 
-    os_client.msearch_grouped.assert_not_called()
-    assert get_ids(remaining) == [1]
+    db_access.find_items_by_error_hash.assert_called_once_with(
+        launch, items, size=3, same_test_case=True, batch_size=200
+    )
 
 
-def test_lookups_are_batched() -> None:
+def test_lookup_batch_size_is_passed_to_data_access() -> None:
     launch = build_launch([1, 2, 3, 4, 5])
-    os_client = build_os_client([[], []], [[], []], [[build_hit(7, "pb001")]])
-    handler = build_handler(os_client, lookup_batch_size=2)
+    items = prepare_request_items_for_launch(launch)
+    db_access = build_db_access([[], [], [], [], [build_hit(7, "pb001")]])
 
-    results, remaining = handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
+    results, remaining = build_handler(db_access, lookup_batch_size=2).handle(build_context(launch), items)
 
-    assert os_client.msearch_grouped.call_count == 3
-    assert [len(call.args[1]) for call in os_client.msearch_grouped.call_args_list] == [4, 4, 2]
+    db_access.find_items_by_error_hash.assert_called_once_with(
+        launch, items, size=3, same_test_case=True, batch_size=2
+    )
     assert [r.result.testItem for r in results] == [5]
     assert get_ids(remaining) == [1, 2, 3, 4]
 
 
-def test_items_without_a_response_are_passed_on() -> None:
-    launch = build_launch([1, 2])
-    handler = build_handler(build_os_client([[build_hit(7, "pb001")]]))
-
-    results, remaining = handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
-
-    assert [r.result.testItem for r in results] == [1]
-    assert get_ids(remaining) == [2]
-
-
-def test_lookup_query_asks_for_the_same_test_case_and_error() -> None:
-    launch = build_launch([1])
-    items = prepare_request_items_for_launch(launch)
-    os_client = build_os_client([[]])
-
-    build_handler(os_client).handle(build_context(launch), items)
-
-    os_client.msearch_grouped.assert_called_once()
-    project, queries = os_client.msearch_grouped.call_args.args
-    assert project == PROJECT_ID
-    assert len(queries) == 2
-    query = queries[1]
-    assert query["size"] == 3
-    assert query["query"]["bool"]["filter"] == [
-        {"term": {"error_hash": items[0].error_hash}},
-        {"term": {"test_case_hash": 1}},
-    ]
-
-
-def build_service(hash_match_same_test: bool, os_client: mock.Mock) -> AutoAnalyzerService:
+def build_service(hash_match_same_test: bool, db_access: mock.Mock) -> AutoAnalyzerService:
     boosting_model = mock.Mock()
     boosting_model.feature_ids = [2, 3]
     boosting_model.is_custom = False
@@ -238,36 +206,32 @@ def build_service(hash_match_same_test: bool, os_client: mock.Mock) -> AutoAnaly
     namespace_finder.get_chosen_namespaces.return_value = {}
     search_config = DEFAULT_SEARCH_CONFIG.model_copy(update={"HashMatchSameTest": hash_match_same_test})
     service = AutoAnalyzerService(
-        model_chooser, APP_CONFIG, search_config, os_client=os_client, namespace_finder=namespace_finder
+        model_chooser, APP_CONFIG, search_config, db_access=db_access, namespace_finder=namespace_finder
     )
     return service
 
 
 def test_chain_starts_with_boosting_when_hash_match_is_disabled() -> None:
-    service = build_service(False, mock.Mock())
+    service = build_service(False, build_db_access())
 
     assert isinstance(service.chain, BoostingHandler)
 
 
 def test_chain_starts_with_same_test_hash_match_when_enabled() -> None:
-    service = build_service(True, mock.Mock())
+    service = build_service(True, build_db_access())
 
     assert isinstance(service.chain, SameTestHashHandler)
     assert isinstance(service.chain._next, BoostingHandler)
 
 
 def test_hash_matched_items_are_not_searched_by_boosting() -> None:
-    os_client = build_os_client([[build_hit(7, "pb001")], []], [[]])
-    service = build_service(True, os_client)
+    db_access = build_db_access([[build_hit(7, "pb001")], []])
+    service = build_service(True, db_access)
 
     replies = service.analyze_logs([build_launch([1, 2])])
 
-    assert os_client.msearch_grouped.call_count == 2
-    lookup_queries = os_client.msearch_grouped.call_args_list[0].args[1]
-    boosting_queries = os_client.msearch_grouped.call_args_list[1].args[1]
-    assert len(lookup_queries) == 4
-    assert len(boosting_queries) == 2
-    assert "more_like_this" in json.dumps(boosting_queries[1])
+    assert get_looked_up_ids(db_access) == [[1, 2]]
+    assert get_analyzed_ids(db_access) == [[2]]
     assert json.loads(payload(replies, ReplyType.ASYNC_REPLY)) == [
         {"testItem": 1, "issueType": "pb001", "relevantItem": 7}
     ]
@@ -276,13 +240,13 @@ def test_hash_matched_items_are_not_searched_by_boosting() -> None:
 OTHER_TEST = 2
 
 
-def build_any_test_handler(os_client: mock.Mock) -> AnyTestHashHandler:
-    return AnyTestHashHandler(DEFAULT_SEARCH_CONFIG, os_client)
+def build_any_test_handler(db_access: mock.Mock) -> AnyTestHashHandler:
+    return AnyTestHashHandler(DEFAULT_SEARCH_CONFIG, db_access)
 
 
 def analyze_by_any_test(hits: list[Hit]) -> tuple[list, list[TestItemIndexData]]:
     launch = build_launch([1])
-    handler = build_any_test_handler(build_os_client([hits]))
+    handler = build_any_test_handler(build_db_access([hits]))
     return handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
 
@@ -354,35 +318,33 @@ def test_any_test_passes_on_only_no_defect_of_other_test_cases() -> None:
 
 def test_any_test_looks_up_items_without_test_case_hash() -> None:
     launch = build_launch([1], test_case_hash=0)
-    os_client = build_os_client([[build_hit(9, "nd001", test_case_hash=0), build_hit(8, "ab001", test_case_hash=0)]])
+    items = prepare_request_items_for_launch(launch)
+    db_access = build_db_access([[build_hit(9, "nd001", test_case_hash=0), build_hit(8, "ab001", test_case_hash=0)]])
 
-    results, remaining = build_any_test_handler(os_client).handle(
-        build_context(launch), prepare_request_items_for_launch(launch)
+    results, remaining = build_any_test_handler(db_access).handle(build_context(launch), items)
+
+    db_access.find_items_by_error_hash.assert_called_once_with(
+        launch, items, size=20, same_test_case=False, batch_size=200
     )
-
-    os_client.msearch_grouped.assert_called_once()
-    query = os_client.msearch_grouped.call_args.args[1][1]
-    assert query["size"] == 20
-    assert len(query["query"]["bool"]["filter"]) == 1
     assert [(r.result.issueType, r.result.relevantItem) for r in results] == [("ab001", 8)]
     assert remaining == []
 
 
-def build_service_with_flags(same_test: bool, any_test: bool, os_client: mock.Mock) -> AutoAnalyzerService:
-    service = build_service(same_test, os_client)
+def build_service_with_flags(same_test: bool, any_test: bool, db_access: mock.Mock) -> AutoAnalyzerService:
+    service = build_service(same_test, db_access)
     search_config = service.search_cfg.model_copy(update={"HashMatchAnyTest": any_test})
     service = AutoAnalyzerService(
         service.model_chooser,
         APP_CONFIG,
         search_config,
-        os_client=os_client,
+        db_access=db_access,
         namespace_finder=service.namespace_finder,
     )
     return service
 
 
 def test_chain_order_with_both_hash_matches_enabled() -> None:
-    service = build_service_with_flags(True, True, mock.Mock())
+    service = build_service_with_flags(True, True, build_db_access())
 
     assert isinstance(service.chain, SameTestHashHandler)
     assert isinstance(service.chain._next, AnyTestHashHandler)
@@ -390,24 +352,27 @@ def test_chain_order_with_both_hash_matches_enabled() -> None:
 
 
 def test_chain_with_only_any_test_hash_match_enabled() -> None:
-    service = build_service_with_flags(False, True, mock.Mock())
+    service = build_service_with_flags(False, True, build_db_access())
 
     assert isinstance(service.chain, AnyTestHashHandler)
     assert isinstance(service.chain._next, BoostingHandler)
 
 
 def test_each_link_gets_only_the_items_previous_links_did_not_analyze() -> None:
-    os_client = build_os_client(
+    db_access = build_db_access(
         [[build_hit(7, "pb001")], [], []],
         [[build_hit(8, "ab001", test_case_hash=OTHER_TEST)], []],
-        [[]],
     )
-    service = build_service_with_flags(True, True, os_client)
+    service = build_service_with_flags(True, True, db_access)
 
     replies = service.analyze_logs([build_launch([1, 2, 3])])
 
-    assert [len(call.args[1]) for call in os_client.msearch_grouped.call_args_list] == [6, 4, 2]
-    assert "more_like_this" in json.dumps(os_client.msearch_grouped.call_args_list[2].args[1][1])
+    assert get_looked_up_ids(db_access) == [[1, 2, 3], [2, 3]]
+    assert [call.kwargs["same_test_case"] for call in db_access.find_items_by_error_hash.call_args_list] == [
+        True,
+        False,
+    ]
+    assert get_analyzed_ids(db_access) == [[3]]
     assert json.loads(payload(replies, ReplyType.ASYNC_REPLY)) == [
         {"testItem": 1, "issueType": "pb001", "relevantItem": 7},
         {"testItem": 2, "issueType": "ab001", "relevantItem": 8},

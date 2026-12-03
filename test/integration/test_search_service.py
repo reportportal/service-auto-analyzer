@@ -16,10 +16,10 @@ from unittest import mock
 
 import pytest
 
+from app.commons.db_access import DbAccess
 from app.commons.model.db import Hit
 from app.commons.model.launch_objects import AnalyzerConf, SearchLogInfo, SearchLogs
 from app.commons.model.test_item_index import LogData, TestItemIndexData
-from app.commons.os_client import OsClient
 from app.service.search_service import SearchService
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
 from test.replies import reply_models
@@ -61,45 +61,58 @@ def _make_log_data(log_id: str, log_order: int, message: str, potential_status_c
 
 
 @pytest.fixture
-def mocked_os_client() -> OsClient:
-    return mock.Mock(spec=OsClient)
+def mocked_db_access() -> mock.Mock:
+    return mock.Mock(spec=DbAccess)
 
 
 @pytest.fixture
-def search_service(mocked_os_client: OsClient) -> SearchService:
-    return SearchService(APP_CONFIG, DEFAULT_SEARCH_CONFIG, os_client=mocked_os_client)
+def search_service(mocked_db_access: mock.Mock) -> SearchService:
+    return SearchService(APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access=mocked_db_access)
 
 
-def test_search_logs_builds_nested_query(search_service: SearchService, mocked_os_client: OsClient) -> None:
+def test_search_logs_passes_prepared_messages(search_service: SearchService, mocked_db_access: mock.Mock) -> None:
     search_request = SearchLogs(
         launchId=1001,
         launchName="Test Launch",
         itemId=2001,
         projectId=123,
         filteredLaunchIds=[1001, 1002],
-        logMessages=["login failed error", "database timeout error"],
+        logMessages=["login failed error", " ", "database timeout error"],
         analyzerConfig=AnalyzerConf(searchScoreMode="sum"),
         logLines=5,
     )
 
-    mocked_os_client.search.return_value = iter([])
+    mocked_db_access.search_for_similar_logs.return_value = []
 
     result = reply_models(search_service.search_logs(search_request), SearchLogInfo)
 
-    mocked_os_client.search.assert_called_once()
-    _, query = mocked_os_client.search.call_args[0]
-    nested_query = query["query"]["bool"]["must"][1]["nested"]
-
-    assert nested_query["path"] == "logs"
-    assert nested_query["score_mode"] == "sum"
-
-    should_queries = nested_query["query"]["bool"]["should"]
-    assert should_queries, "nested query should include more_like_this clauses"
-    assert "logs.message" in should_queries[0]["more_like_this"]["fields"]
+    mocked_db_access.search_for_similar_logs.assert_called_once_with(
+        search_request, ["login failed error", "database timeout error"]
+    )
     assert result == []
 
 
-def test_search_logs_filters_and_returns_best_log(search_service: SearchService, mocked_os_client: OsClient) -> None:
+def test_search_logs_does_not_search_without_messages(
+    search_service: SearchService, mocked_db_access: mock.Mock
+) -> None:
+    search_request = SearchLogs(
+        launchId=1001,
+        launchName="Test Launch",
+        itemId=2001,
+        projectId=123,
+        filteredLaunchIds=[1001],
+        logMessages=["", "  "],
+        analyzerConfig=AnalyzerConf(),
+        logLines=5,
+    )
+
+    result = reply_models(search_service.search_logs(search_request), SearchLogInfo)
+
+    mocked_db_access.search_for_similar_logs.assert_not_called()
+    assert result == []
+
+
+def test_search_logs_filters_and_returns_best_log(search_service: SearchService, mocked_db_access: mock.Mock) -> None:
     analyzer_config = AnalyzerConf(searchLogsMinShouldMatch=30)
     search_request = SearchLogs(
         launchId=1001,
@@ -131,7 +144,7 @@ def test_search_logs_filters_and_returns_best_log(search_service: SearchService,
         issue_type="ti001",
     )
 
-    mocked_os_client.search.return_value = iter(
+    mocked_db_access.search_for_similar_logs.return_value = list(
         [
             Hit[TestItemIndexData].from_dict({"_index": "rp_123", "_id": "3001", "_source": item_one.model_dump()}),
             Hit[TestItemIndexData].from_dict({"_index": "rp_123", "_id": "3002", "_source": item_two.model_dump()}),
@@ -147,7 +160,7 @@ def test_search_logs_filters_and_returns_best_log(search_service: SearchService,
 
 
 def test_search_logs_filters_by_potential_status_codes(
-    search_service: SearchService, mocked_os_client: OsClient
+    search_service: SearchService, mocked_db_access: mock.Mock
 ) -> None:
     analyzer_config = AnalyzerConf(searchLogsMinShouldMatch=30)
     search_request = SearchLogs(
@@ -180,7 +193,7 @@ def test_search_logs_filters_by_potential_status_codes(
         issue_type="ti001",
     )
 
-    mocked_os_client.search.return_value = iter(
+    mocked_db_access.search_for_similar_logs.return_value = list(
         [
             Hit[TestItemIndexData].from_dict({"_index": "rp_123", "_id": "3001", "_source": item_one.model_dump()}),
             Hit[TestItemIndexData].from_dict({"_index": "rp_123", "_id": "3002", "_source": item_two.model_dump()}),
@@ -217,10 +230,10 @@ def _hit(test_item_id: str, log_id: str, message: str, codes: str) -> "Hit[TestI
     return Hit[TestItemIndexData].from_dict({"_index": "rp_123", "_id": test_item_id, "_source": item.model_dump()})
 
 
-def test_search_logs_rejects_inverted_status_codes(search_service: SearchService, mocked_os_client: OsClient) -> None:
+def test_search_logs_rejects_inverted_status_codes(search_service: SearchService, mocked_db_access: mock.Mock) -> None:
     """'expected 400, but was 401' is a different failure from its inverse, despite equal codes."""
     request = _search_request(["expected status code 400, but was 401"])
-    mocked_os_client.search.return_value = iter(
+    mocked_db_access.search_for_similar_logs.return_value = list(
         [
             _hit("3001", "701", "expected status code 400, but was 401", "400 401"),
             _hit("3002", "702", "expected status code 401, but was 400", "401 400"),
@@ -233,11 +246,11 @@ def test_search_logs_rejects_inverted_status_codes(search_service: SearchService
 
 
 def test_search_logs_keeps_repeated_status_codes_distinct(
-    search_service: SearchService, mocked_os_client: OsClient
+    search_service: SearchService, mocked_db_access: mock.Mock
 ) -> None:
     """'expected 400, but was 400' stores two codes and must not match a single one."""
     request = _search_request(["expected status code 400, but was 400"])
-    mocked_os_client.search.return_value = iter(
+    mocked_db_access.search_for_similar_logs.return_value = list(
         [
             _hit("3001", "701", "expected status code 400, but was 400", "400 400"),
             _hit("3002", "702", "request failed with status 400", "400"),
@@ -249,7 +262,7 @@ def test_search_logs_keeps_repeated_status_codes_distinct(
     assert {item.testItemId for item in result} == {3001}
 
 
-def test_search_logs_all_messages_should_match(search_service: SearchService, mocked_os_client: OsClient) -> None:
+def test_search_logs_all_messages_should_match(search_service: SearchService, mocked_db_access: mock.Mock) -> None:
     analyzer_config = AnalyzerConf(searchLogsMinShouldMatch=30, allMessagesShouldMatch=True)
     search_request = SearchLogs(
         launchId=1001,
@@ -278,7 +291,7 @@ def test_search_logs_all_messages_should_match(search_service: SearchService, mo
         issue_type="ti001",
     )
 
-    mocked_os_client.search.return_value = iter(
+    mocked_db_access.search_for_similar_logs.return_value = list(
         [
             Hit[TestItemIndexData].from_dict({"_index": "rp_123", "_id": "3001", "_source": item_one.model_dump()}),
             Hit[TestItemIndexData].from_dict({"_index": "rp_123", "_id": "3002", "_source": item_two.model_dump()}),

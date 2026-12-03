@@ -7,6 +7,7 @@ from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemHistoryData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
 from app.commons.os_client import OsClient, get_test_item_index_name
+from app.commons.os_db_access import OsDbAccess
 from app.ml.training.train_defect_type_model import DefectTypeModelTraining
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
 
@@ -58,7 +59,7 @@ def _make_search_config():
     )
 
 
-def test_train_uses_os_client_issue_history_query() -> None:
+def test_train_uses_db_access_issue_history_query() -> None:
     search_cfg = _make_search_config()
     object_saver = mock.Mock()
     object_saver.get_folder_objects.return_value = []
@@ -113,7 +114,7 @@ def test_train_uses_os_client_issue_history_query() -> None:
             APP_CONFIG,
             search_cfg,
             model_chooser=model_chooser,
-            os_client=os_client,
+            db_access=OsDbAccess(APP_CONFIG, search_cfg, os_client=os_client),
         )
         with mock.patch.object(
             DefectTypeModelTraining,

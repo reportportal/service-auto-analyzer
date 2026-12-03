@@ -17,11 +17,12 @@ import time
 from typing import Any, Optional
 
 from app.commons import logging, model_chooser
+from app.commons.db_access import DbAccess
 from app.commons.model import launch_objects, ml
 from app.commons.model.clustering import LaunchInfoForClustering
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig, SuggestAnalysisResult
 from app.commons.model.processing import Reply, to_json_list
-from app.commons.os_client import OsClient
+from app.commons.os_db_access import OsDbAccess
 from app.service.auto_analyzer_service import AutoAnalyzerService
 from app.service.clean_index_service import CleanIndexService
 from app.service.cluster_service import ClusterService
@@ -132,14 +133,14 @@ class ServiceProcessor:
     """Class for processing requests based on routing key and routing configuration"""
 
     _model_chooser: Optional[model_chooser.ModelChooser] = None
-    _os_client: Optional[OsClient] = None
+    _db_access: Optional[DbAccess] = None
     _index_service: Optional[IndexService] = None
     _clean_index_service: Optional[CleanIndexService] = None
 
     __configs: dict[str, dict[str, Any]] = {
         "train_models": {
             "handler": lambda s: RetrainingService(
-                s.model_chooser, s.app_config, s.search_config, os_client=s.os_client
+                s.model_chooser, s.app_config, s.search_config, db_access=s.db_access
             ).train_models,
             "prepare_data_func": prepare_train_info,
         },
@@ -153,7 +154,7 @@ class ServiceProcessor:
         },
         "analyze": {
             "handler": lambda s: AutoAnalyzerService(
-                s.model_chooser, s.app_config, s.search_config, os_client=s.os_client
+                s.model_chooser, s.app_config, s.search_config, db_access=s.db_access
             ).analyze_logs,
             "prepare_data_func": prepare_launches,
         },
@@ -182,17 +183,17 @@ class ServiceProcessor:
             "prepare_data_func": prepare_remove_by_dates,
         },
         "search": {
-            "handler": lambda s: SearchService(s.app_config, s.search_config, os_client=s.os_client).search_logs,
+            "handler": lambda s: SearchService(s.app_config, s.search_config, db_access=s.db_access).search_logs,
             "prepare_data_func": prepare_search_logs,
         },
         "suggest": {
             "handler": lambda s: SuggestService(
-                s.model_chooser, s.app_config, s.search_config, os_client=s.os_client
+                s.model_chooser, s.app_config, s.search_config, db_access=s.db_access
             ).suggest_items,
             "prepare_data_func": prepare_test_item_info,
         },
         "cluster": {
-            "handler": lambda s: ClusterService(s.app_config, s.search_config, os_client=s.os_client).find_clusters,
+            "handler": lambda s: ClusterService(s.app_config, s.search_config, db_access=s.db_access).find_clusters,
             "prepare_data_func": prepare_launch_info,
         },
         "namespace_finder": {
@@ -201,7 +202,7 @@ class ServiceProcessor:
         },
         "suggest_patterns": {
             "handler": lambda s: SuggestPatternsService(
-                s.app_config, s.search_config, os_client=s.os_client
+                s.app_config, s.search_config, db_access=s.db_access
             ).suggest_patterns,
             "prepare_data_func": to_int,
         },
@@ -260,31 +261,39 @@ class ServiceProcessor:
 
     @property
     def model_chooser(self) -> model_chooser.ModelChooser:
-        if not self._model_chooser:
-            self._model_chooser = model_chooser.ModelChooser(self.app_config, self.search_config)
-        return self._model_chooser
+        chooser = self._model_chooser
+        if chooser is None:
+            chooser = model_chooser.ModelChooser(self.app_config, self.search_config)
+            self._model_chooser = chooser
+        return chooser
 
     @property
-    def os_client(self) -> OsClient:
-        """OpenSearch client shared by all services, so an index deleted by one service drops out of the index
-        existence cache for all of them."""
-        if not self._os_client:
-            self._os_client = OsClient(self.app_config)
-        return self._os_client
+    def db_access(self) -> DbAccess:
+        """Data access shared by all services, so storage deleted by one service drops out of the storage existence
+        cache for all of them."""
+        db_access = self._db_access
+        if db_access is None:
+            db_access = OsDbAccess(self.app_config, self.search_config)
+            self._db_access = db_access
+        return db_access
 
     @property
     def clean_index_service(self) -> CleanIndexService:
-        if not self._clean_index_service:
-            self._clean_index_service = CleanIndexService(
-                self.model_chooser, self.app_config, self.search_config, os_client=self.os_client
+        service = self._clean_index_service
+        if service is None:
+            service = CleanIndexService(
+                self.model_chooser, self.app_config, self.search_config, db_access=self.db_access
             )
-        return self._clean_index_service
+            self._clean_index_service = service
+        return service
 
     @property
     def index_service(self) -> IndexService:
-        if not self._index_service:
-            self._index_service = IndexService(self.app_config, os_client=self.os_client)
-        return self._index_service
+        service = self._index_service
+        if service is None:
+            service = IndexService(self.app_config, db_access=self.db_access)
+            self._index_service = service
+        return service
 
     def _build_routing_config(self, routing_keys: Optional[set[str]]) -> dict:
         """Build routing configuration for different routing keys"""

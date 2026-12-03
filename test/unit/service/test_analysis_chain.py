@@ -22,6 +22,7 @@ from unittest import mock
 
 import pytest
 
+from app.commons.db_access import DbAccess
 from app.commons.model.handler import AnalysisContext, AnalysisHandler, HandlerResult
 from app.commons.model.launch_objects import AnalysisResult, AnalyzerConf, Launch, LaunchAnalysisStats, Log, TestItem
 from app.commons.model.processing import Reply, ReplyType
@@ -108,7 +109,7 @@ def build_service(chain: AnalysisHandler, max_items: Optional[int] = None) -> Au
     if max_items is not None:
         search_config.MaxAutoAnalysisItemsToProcess = max_items
     service = AutoAnalyzerService(
-        mock.Mock(), APP_CONFIG, search_config, os_client=mock.Mock(), namespace_finder=mock.Mock()
+        mock.Mock(), APP_CONFIG, search_config, db_access=mock.Mock(spec=DbAccess), namespace_finder=mock.Mock()
     )
     service.chain = chain
     return service

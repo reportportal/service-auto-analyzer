@@ -21,6 +21,7 @@ from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.processing import Reply, ReplyType
 from app.commons.model.test_item_index import LogData, TestItemIndexData
 from app.commons.os_client import OsClient
+from app.commons.os_db_access import OsDbAccess
 from app.service.processor import ServiceProcessor
 from app.utils import file_utils
 
@@ -44,9 +45,14 @@ def processor(monkeypatch, tmp_path, opensearch_mock) -> ServiceProcessor:
         SuggestBoostModelFolder=file_utils.strip_path(model_settings["SUGGEST_BOOST_MODEL_FOLDER"]),
         GlobalDefectTypeModelFolder=file_utils.strip_path(model_settings["GLOBAL_DEFECT_TYPE_MODEL_FOLDER"]),
     )
-    monkeypatch.setattr("app.service.processor.OsClient", lambda config: OsClient(config, os_client=opensearch_mock))
+    monkeypatch.setattr(
+        "app.service.processor.OsDbAccess",
+        lambda config, search_cfg: OsDbAccess(
+            config, search_cfg, os_client=OsClient(config, os_client=opensearch_mock)
+        ),
+    )
     monkeypatch.setattr("app.commons.os_client.file_utils.read_resource_file", lambda *args, **kwargs: {})
-    monkeypatch.setattr("app.commons.os_client.opensearchpy.helpers.bulk", lambda *args, **kwargs: (1, []))
+    monkeypatch.setattr("opensearchpy.helpers.bulk", lambda *args, **kwargs: (1, []))
     return ServiceProcessor(app_config, search_config)
 
 
@@ -54,12 +60,12 @@ def _handler_services(processor: ServiceProcessor) -> list[Any]:
     services = []
     for config in processor._routing_config.values():
         service = getattr(config["handler"], "__self__", None)
-        if service is not None and hasattr(service, "os_client"):
+        if service is not None and hasattr(service, "db_access"):
             services.append(service)
     return services
 
 
-def test_services_share_one_os_client(processor: ServiceProcessor) -> None:
+def test_services_share_one_db_access(processor: ServiceProcessor) -> None:
     services = _handler_services(processor)
     assert {type(service).__name__ for service in services} == {
         "AutoAnalyzerService",
@@ -71,12 +77,12 @@ def test_services_share_one_os_client(processor: ServiceProcessor) -> None:
         "SuggestService",
     }
     for service in services:
-        assert service.os_client is processor.os_client
+        assert service.db_access is processor.db_access
 
     retraining = processor._routing_config["train_models"]["handler"].__self__
     for trigger_manager in (retraining.trigger_manager, processor.clean_index_service.trigger_manager):
         for _, training in trigger_manager.model_training_triggering.values():
-            assert training.os_client is processor.os_client
+            assert training.db_access is processor.db_access
 
 
 def test_index_deleted_by_clean_service_is_recreated_by_index_service(
@@ -85,13 +91,13 @@ def test_index_deleted_by_clean_service_is_recreated_by_index_service(
     item = TestItemIndexData(
         test_item_id="1", launch_id="1", logs=[LogData(log_id="1", log_level=40000, message="error")]
     )
-    assert processor.index_service.os_client.bulk_index(PROJECT_ID, [item]).errors is False
+    assert processor.index_service.db_access.index_test_items(PROJECT_ID, [item]).errors is False
     opensearch_mock.indices.create.assert_not_called()
 
     processor.clean_index_service.delete_index(PROJECT_ID)
     opensearch_mock.indices.get.side_effect = Exception("missing index")
 
-    assert processor.index_service.os_client.bulk_index(PROJECT_ID, [item]).errors is False
+    assert processor.index_service.db_access.index_test_items(PROJECT_ID, [item]).errors is False
     opensearch_mock.indices.create.assert_called_once()
 
 

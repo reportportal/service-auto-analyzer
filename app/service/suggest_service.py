@@ -154,20 +154,22 @@ class SuggestService:
     @staticmethod
     def _filter_by_similarity(
         test_item_info: TestItemInfo,
-        search_results: tuple[TestItemIndexData, list[Hit[TestItemIndexData]]],
-    ) -> tuple[TestItemIndexData, list[Hit[TestItemIndexData]]]:
+        request_item: TestItemIndexData,
+        hits: list[Hit[TestItemIndexData]],
+    ) -> list[Hit[TestItemIndexData]]:
         """Remove found Test Items which logs are not similar enough to the request logs by any message field.
 
         :param test_item_info: The test item being analyzed
-        :param search_results: Request Test Item and found Test Items
-        :return: Request Test Item and found Test Items with similar logs
+        :param request_item: Request Test Item
+        :param hits: Found Test Items
+        :return: Found Test Items with similar logs
         """
         similarity_filter = SimilarityFilter(
             choose_message_fields(test_item_info.analyzerConfig.numberOfLogLines),
             MIN_SIMILARITY_TO_SUGGEST,
             all_fields=False,
         )
-        return similarity_filter.filter(search_results)
+        return similarity_filter.filter(request_item, hits)
 
     def _prepare_request_data(self, test_item_info: TestItemInfo) -> tuple[Optional[TestItemIndexData], int]:
         """Prepare request Test Item for suggestion search.
@@ -246,8 +248,8 @@ class SuggestService:
                 found_items = self.db_access.find_similar_items_for_suggest(test_item_info, request_item)
                 LOGGER.info(f"Found {len(found_items)} items by FTS (KNN)")
                 LOGGER.debug("Items for suggestions by FTS (KNN): " + to_json_list(found_items))
-                searched_res = self._filter_by_similarity(test_item_info, (request_item, found_items))
-                LOGGER.info(f"{len(searched_res[1])} items left after filtering by similarity")
+                similar_items = self._filter_by_similarity(test_item_info, request_item, found_items)
+                LOGGER.info(f"{len(similar_items)} items left after filtering by similarity")
 
                 boosting_config = self._get_config_for_boosting_suggests(test_item_info.analyzerConfig)
                 boosting_config["chosen_namespaces"] = self.namespace_finder.get_chosen_namespaces(
@@ -265,7 +267,7 @@ class SuggestService:
                 )
 
                 # Use predictor for the complete prediction workflow
-                prediction_results = predictor.predict(searched_res)
+                prediction_results = predictor.predict((request_item, similar_items))
 
             if request_item is not None and prediction_results:
                 ranked = rank_predictions(prediction_results)

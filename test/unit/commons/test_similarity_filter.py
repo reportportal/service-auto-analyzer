@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from app.commons.model.db import Hit
+from app.commons.model.db import Hit, InnerHit
 from app.commons.model.test_item_index import LogData, TestItemIndexData
 from app.commons.similarity_filter import (
     SHORTENED_MESSAGE_FIELDS,
@@ -36,11 +36,11 @@ def build_log(log_id: str, message: str, **kwargs: Any) -> LogData:
     return LogData(log_id=log_id, log_level=40000, **fields)
 
 
-def build_request_item(*messages: str) -> TestItemIndexData:
+def build_request_item(*messages: str, **log_fields: Any) -> TestItemIndexData:
     return TestItemIndexData(
         test_item_id="100",
         launch_id="1",
-        logs=[build_log(str(idx), message) for idx, message in enumerate(messages)],
+        logs=[build_log(str(idx), message, **log_fields) for idx, message in enumerate(messages)],
     )
 
 
@@ -60,8 +60,13 @@ def build_hit(test_item_id: str, inner_hits: dict[str, list[LogData]], **extra: 
     )
 
 
+def get_inner_hits(hit: Hit[TestItemIndexData]) -> dict[str, list[InnerHit[LogData]]]:
+    assert hit.inner_hits is not None, "found Test Item should have inner hits"
+    return hit.inner_hits
+
+
 def get_inner_log_ids(hit: Hit[TestItemIndexData], name: str) -> list[str]:
-    return [log_hit.source.log_id for log_hit in hit.inner_hits[name]]
+    return [log_hit.source.log_id for log_hit in get_inner_hits(hit)[name]]
 
 
 def build_filter(min_similarity: float = 0.4, all_fields: bool = False) -> SimilarityFilter:
@@ -83,9 +88,8 @@ def test_unrelated_found_items_are_removed():
         build_hit("3", {"log_0": [build_log("30", UNRELATED_MESSAGE)]}),
     ]
 
-    filtered_request, filtered_hits = build_filter().filter((request_item, hits))
+    filtered_hits = build_filter().filter(request_item, hits)
 
-    assert filtered_request is request_item
     assert [hit.source.test_item_id for hit in filtered_hits] == ["2"]
 
 
@@ -93,7 +97,7 @@ def test_found_items_without_log_matches_are_removed():
     request_item = build_request_item(REQUEST_MESSAGE)
     hits = [build_hit("1", {}), build_hit("2", {"log_5": [build_log("20", REQUEST_MESSAGE)]})]
 
-    _, filtered_hits = build_filter().filter((request_item, hits))
+    filtered_hits = build_filter().filter(request_item, hits)
 
     assert filtered_hits == []
 
@@ -110,13 +114,13 @@ def test_only_similar_found_logs_are_left_in_inner_hits():
         other=other_inner_hits,
     )
 
-    _, filtered_hits = build_filter().filter((request_item, [hit]))
+    filtered_hits = build_filter().filter(request_item, [hit])
 
     assert len(filtered_hits) == 1
     filtered_hit = filtered_hits[0]
-    assert set(filtered_hit.inner_hits.keys()) == {"log_0", "other"}
+    assert set(get_inner_hits(filtered_hit).keys()) == {"log_0", "other"}
     assert get_inner_log_ids(filtered_hit, "log_0") == ["11"]
-    assert filtered_hit.inner_hits["other"] == hit.inner_hits["other"]
+    assert get_inner_hits(filtered_hit)["other"] == get_inner_hits(hit)["other"]
     assert get_inner_log_ids(filtered_hit, "other") == ["99"]
     assert get_inner_log_ids(hit, "log_0") == ["10", "11"]
     assert get_inner_log_ids(hit, "log_1") == ["12"]
@@ -128,29 +132,27 @@ def test_similarity_by_any_or_all_fields(all_fields: bool, expected_ids: list[st
     found_log = build_log("10", REQUEST_MESSAGE, message_without_params_and_brackets=UNRELATED_MESSAGE)
     hits = [build_hit("1", {"log_0": [found_log]})]
 
-    _, filtered_hits = build_filter(all_fields=all_fields).filter((request_item, hits))
+    filtered_hits = build_filter(all_fields=all_fields).filter(request_item, hits)
 
     assert [hit.source.test_item_id for hit in filtered_hits] == expected_ids
 
 
 def test_fields_empty_in_both_logs_are_not_compared():
-    request_item = build_request_item(REQUEST_MESSAGE)
-    request_item.logs[0].found_tests_and_methods = ""
+    request_item = build_request_item(REQUEST_MESSAGE, found_tests_and_methods="")
     hits = [build_hit("1", {"log_0": [build_log("10", REQUEST_MESSAGE)]})]
     similarity_filter = SimilarityFilter(SHORTENED_MESSAGE_FIELDS + ["found_tests_and_methods"], 1.0, all_fields=True)
 
-    _, filtered_hits = similarity_filter.filter((request_item, hits))
+    filtered_hits = similarity_filter.filter(request_item, hits)
 
     assert [hit.source.test_item_id for hit in filtered_hits] == ["1"]
 
 
 def test_field_empty_in_one_log_is_not_similar():
-    request_item = build_request_item(REQUEST_MESSAGE)
-    request_item.logs[0].found_tests_and_methods = "com.example.LoginTest.testLogin"
+    request_item = build_request_item(REQUEST_MESSAGE, found_tests_and_methods="com.example.LoginTest.testLogin")
     hits = [build_hit("1", {"log_0": [build_log("10", REQUEST_MESSAGE)]})]
     similarity_filter = SimilarityFilter(SHORTENED_MESSAGE_FIELDS + ["found_tests_and_methods"], 0.8, all_fields=True)
 
-    _, filtered_hits = similarity_filter.filter((request_item, hits))
+    filtered_hits = similarity_filter.filter(request_item, hits)
 
     assert filtered_hits == []
 
@@ -179,7 +181,7 @@ def test_required_logs(required_log_indices: list[int] | None, expected_ids: lis
         ),
     ]
 
-    _, filtered_hits = build_filter().filter((request_item, hits), required_log_indices)
+    filtered_hits = build_filter().filter(request_item, hits, required_log_indices)
 
     assert [hit.source.test_item_id for hit in filtered_hits] == expected_ids
 
@@ -188,6 +190,6 @@ def test_threshold_is_inclusive():
     request_item = build_request_item(REQUEST_MESSAGE)
     hits = [build_hit("1", {"log_0": [build_log("10", REQUEST_MESSAGE)]})]
 
-    _, filtered_hits = build_filter(min_similarity=1.0, all_fields=True).filter((request_item, hits))
+    filtered_hits = build_filter(min_similarity=1.0, all_fields=True).filter(request_item, hits)
 
     assert [hit.source.test_item_id for hit in filtered_hits] == ["1"]

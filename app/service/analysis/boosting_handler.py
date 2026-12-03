@@ -156,27 +156,28 @@ class BoostingHandler(AnalysisHandler):
         self,
         launch: Launch,
         similarity_filter: SimilarityFilter,
-        search_results: SearchResults,
-    ) -> SearchResults:
+        request_item: TestItemIndexData,
+        hits: list[Hit[TestItemIndexData]],
+    ) -> list[Hit[TestItemIndexData]]:
         """Remove found Test Items which logs are not similar enough to the request logs by every message field.
 
         :param launch: Launch being analyzed
         :param similarity_filter: Filter configured for the launch
-        :param search_results: Request Test Item and found Test Items
-        :return: Request Test Item and found Test Items with similar logs
+        :param request_item: Request Test Item
+        :param hits: Found Test Items
+        :return: Found Test Items with similar logs
         """
-        request_item, hits = search_results
         required_log_indices = None
         if launch.analyzerConfig.allMessagesShouldMatch:
             required_log_indices = self.db_access.get_searched_log_indices(launch, request_item)
-        filtered_results = similarity_filter.filter(search_results, required_log_indices)
-        removed = len(hits) - len(filtered_results[1])
+        similar_hits = similarity_filter.filter(request_item, hits, required_log_indices)
+        removed = len(hits) - len(similar_hits)
         if removed:
             LOGGER.debug(
                 f"Filtering by similarity removed {removed} of {len(hits)} found items for test item "
                 f"{request_item.test_item_id}"
             )
-        return filtered_results
+        return similar_hits
 
     def _query_candidates_for_launch(
         self,
@@ -205,8 +206,10 @@ class BoostingHandler(AnalysisHandler):
         results: list[SearchResults] = [(request_item, []) for request_item in request_items]
         # Every group is filtered as it arrives, so only one batch of unfiltered responses is held at a time
         for item_index, hits in self.db_access.iter_analysis_candidates(launch, request_items, max_batch_size):
-            results[item_index] = self._filter_by_similarity(
-                launch, similarity_filter, (request_items[item_index], hits)
+            request_item = request_items[item_index]
+            results[item_index] = (
+                request_item,
+                self._filter_by_similarity(launch, similarity_filter, request_item, hits),
             )
         return results
 

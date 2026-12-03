@@ -80,8 +80,9 @@ class SimilarityFilter:
         self.all_fields = all_fields
         self.similarity_calculator = similarity_calculator or SimilarityCalculator()
 
+    @staticmethod
     def _get_log_matches(
-        self, hit: Hit[TestItemIndexData], logs_number: int
+        hit: Hit[TestItemIndexData], logs_number: int
     ) -> dict[str, tuple[int, list[InnerHit[LogData]]]]:
         matches: dict[str, tuple[int, list[InnerHit[LogData]]]] = {}
         for name, log_hits in (hit.inner_hits or {}).items():
@@ -127,17 +128,18 @@ class SimilarityFilter:
 
     def filter(
         self,
-        search_results: tuple[TestItemIndexData, list[Hit[TestItemIndexData]]],
+        request_item: TestItemIndexData,
+        hits: list[Hit[TestItemIndexData]],
         required_log_indices: Optional[Collection[int]] = None,
-    ) -> tuple[TestItemIndexData, list[Hit[TestItemIndexData]]]:
+    ) -> list[Hit[TestItemIndexData]]:
         """Remove found Test Items without logs similar to the request logs.
 
-        :param search_results: Request Test Item and Test Items found for it
+        :param request_item: Request Test Item
+        :param hits: Test Items found for the request Test Item
         :param required_log_indices: Positions of request logs every one of which must have a similar found log, if
                                      not set, one similar log is enough
-        :return: Request Test Item and copies of the kept found Test Items, with only similar logs in inner hits
+        :return: Copies of the kept found Test Items, with only similar logs in inner hits
         """
-        request_item, hits = search_results
         request_logs = request_item.logs or []
         all_matches = [self._get_log_matches(hit, len(request_logs)) for hit in hits]
         self._calculate_similarities(request_logs, all_matches)
@@ -162,4 +164,4 @@ class SimilarityFilter:
             if not similar_log_indices or not required <= similar_log_indices:
                 continue
             filtered_hits.append(hit.model_copy(update={"inner_hits": inner_hits}))
-        return request_item, filtered_hits
+        return filtered_hits

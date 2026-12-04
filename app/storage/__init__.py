@@ -15,7 +15,7 @@
 """Common package for different Storage services (Minio, S3, OpenDAL, Filesystem, etc.)."""
 
 from app.commons.model.launch_objects import ApplicationConfig
-from app.commons.object_saving.object_saver import ObjectSaver
+from app.storage.object_saver import ObjectSaver
 
 
 def create(app_config: ApplicationConfig, project_id: str | int | None = None, path: str | None = None) -> ObjectSaver:

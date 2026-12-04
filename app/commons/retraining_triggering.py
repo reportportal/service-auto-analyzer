@@ -14,7 +14,7 @@
 
 from app.commons import logging
 from app.commons.model.ml import TrainInfo
-from app.commons.object_saving.object_saver import ObjectSaver
+from app.storage.object_saver import ObjectSaver
 
 METRIC_SINCE_TRAINING = "gathered_metric_since_training"
 GATHERED_METRIC_TOTAL = "gathered_metric_total"

@@ -28,8 +28,8 @@ import requests
 from botocore.exceptions import ClientError
 
 from app.commons.model.launch_objects import ApplicationConfig
-from app.commons.object_saving.object_saver import ObjectSaver
-from app.commons.object_saving.opendal_client import DATASTORE_TYPES, OpenDalClient, build_operator_config
+from app.storage.object_saver import ObjectSaver
+from app.storage.opendal_client import DATASTORE_TYPES, OpenDalClient, build_operator_config
 from test import random_alphanumeric
 
 SERVER_PORT = 5125
@@ -450,7 +450,7 @@ def test_build_operator_config_unsupported_type(datastore_type):
 )
 def test_object_saver_creates_opendal_client(datastore_type, expected_scheme):
     assert datastore_type in DATASTORE_TYPES
-    with mock.patch("app.commons.object_saving.opendal_client.opendal.Operator") as operator_class:
+    with mock.patch("app.storage.opendal_client.opendal.Operator") as operator_class:
         object_saver = ObjectSaver(ApplicationConfig(datastoreType=datastore_type))
 
     assert isinstance(object_saver.storage, OpenDalClient)

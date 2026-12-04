@@ -17,12 +17,12 @@ from typing import Any, Callable
 
 from app.commons import logging
 from app.commons.model.launch_objects import ApplicationConfig
-from app.commons.object_saving.boto3_client import Boto3Client
-from app.commons.object_saving.filesystem_saver import FilesystemSaver
-from app.commons.object_saving.minio_client import MinioClient
-from app.commons.object_saving.opendal_client import DATASTORE_TYPES as OPENDAL_DATASTORE_TYPES
-from app.commons.object_saving.opendal_client import OpenDalClient
-from app.commons.object_saving.storage import Storage
+from app.storage.boto3_client import Boto3Client
+from app.storage.filesystem_client import FilesystemSaver
+from app.storage.minio_client import MinioClient
+from app.storage.opendal_client import DATASTORE_TYPES as OPENDAL_DATASTORE_TYPES
+from app.storage.opendal_client import OpenDalClient
+from app.storage.storage import Storage
 
 logger = logging.getLogger("analyzerApp.objectSaver")
 

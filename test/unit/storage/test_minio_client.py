@@ -1,10 +1,10 @@
-#  Copyright 2025 EPAM Systems
+#  Copyright 2023 EPAM Systems
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
 #  You may obtain a copy of the License at
 #
-#      https://www.apache.org/licenses/LICENSE-2.0
+#  https://www.apache.org/licenses/LICENSE-2.0
 #
 #  Unless required by applicable law or agreed to in writing, software
 #  distributed under the License is distributed on an "AS IS" BASIS,
@@ -20,12 +20,12 @@ import requests
 from moto.server import ThreadedMotoServer
 
 from app.commons.model.launch_objects import ApplicationConfig
-from app.commons.object_saving.boto3_client import Boto3Client
+from app.storage.minio_client import MinioClient
 from test import random_alphanumeric
 
-SERVER_PORT = 5124
+SERVER_PORT = 5123
 REGION = "us-west-1"
-BUCKET_PREFIX = "bprj-"
+BUCKET_PREFIX = "mprj-"
 # Mute Sonar warning about hardcoded HTTP URL, since this is a test setup
 # noinspection HttpUrlsUsage
 ENDPOINT = f"http://localhost:{SERVER_PORT}"  # NOSONAR
@@ -40,15 +40,14 @@ def run_s3():
 
 
 def create_storage_client(bucket_prefix=BUCKET_PREFIX, bucket_postfix=""):
-    # noinspection HttpUrlsUsage
-    return Boto3Client(
+    return MinioClient(
         ApplicationConfig(
-            datastoreEndpoint=ENDPOINT,  # NOSONAR
+            datastoreEndpoint=ENDPOINT,
             datastoreRegion=REGION,
             datastoreBucketPrefix=bucket_prefix,
             datastoreBucketPostfix=bucket_postfix,
-            datastoreAccessKey="test",
-            datastoreSecretKey="test",
+            datastoreAccessKey="minio",
+            datastoreSecretKey="minio",
         )
     )
 
@@ -65,9 +64,9 @@ def get_url(bucket, object_name):
     ],
 )
 def test_object_not_exists(bucket_prefix, bucket, object_name):
-    boto3_client = create_storage_client(bucket_prefix)
+    minio_client = create_storage_client(bucket_prefix)
 
-    assert not boto3_client.does_object_exists("2", object_name)
+    assert not minio_client.does_object_exists("2", object_name)
 
 
 @pytest.mark.parametrize(
@@ -78,11 +77,11 @@ def test_object_not_exists(bucket_prefix, bucket, object_name):
     ],
 )
 def test_object_exists(bucket_prefix, bucket, object_name):
-    boto3_client = create_storage_client(bucket_prefix)
+    minio_client = create_storage_client(bucket_prefix)
 
-    boto3_client.put_project_object({"test": True}, "2", object_name)
+    minio_client.put_project_object({"test": True}, "2", object_name)
 
-    assert boto3_client.does_object_exists("2", object_name)
+    assert minio_client.does_object_exists("2", object_name)
 
 
 @pytest.mark.parametrize(
@@ -100,9 +99,9 @@ def test_object_exists(bucket_prefix, bucket, object_name):
     ],
 )
 def test_json_write(bucket_prefix, bucket, bucket_name, object_name, object_path):
-    boto3_client = create_storage_client(bucket_prefix)
+    minio_client = create_storage_client(bucket_prefix)
 
-    boto3_client.put_project_object({"test": True}, bucket, object_name, using_json=True)
+    minio_client.put_project_object({"test": True}, bucket, object_name, using_json=True)
 
     headers = {
         "x-amz-date": "20231124T123217Z",
@@ -130,7 +129,7 @@ def test_json_write(bucket_prefix, bucket, bucket_name, object_name, object_path
     ],
 )
 def test_json_read(bucket_prefix, bucket, bucket_name, object_name, object_path):
-    boto3_client = create_storage_client(bucket_prefix)
+    minio_client = create_storage_client(bucket_prefix)
 
     headers = {
         "x-amz-date": "20231124T124147Z",
@@ -141,7 +140,7 @@ def test_json_read(bucket_prefix, bucket, bucket_name, object_name, object_path)
     }
     requests.put(get_url(bucket_name, object_path), headers=headers, data='{"test": true}'.encode("utf-8"))
 
-    result = boto3_client.get_project_object(bucket, object_name, using_json=True)
+    result = minio_client.get_project_object(bucket, object_name, using_json=True)
     assert isinstance(result, dict)
     assert result["test"] is True
 
@@ -166,19 +165,19 @@ def test_json_read(bucket_prefix, bucket, bucket_name, object_name, object_path)
     ],
 )
 def test_not_existing_file_get(bucket_prefix, bucket, bucket_name, object_name, object_path):
-    boto3_client = create_storage_client(bucket_prefix)
+    minio_client = create_storage_client(bucket_prefix)
 
     with pytest.raises(ValueError) as exc:
-        boto3_client.get_project_object("2", object_name)
+        minio_client.get_project_object("2", object_name)
     assert exc.value.args[0] == f'Unable to get file in bucket "{bucket_name}" with path "{object_path}"'
 
 
 @pytest.mark.parametrize("bucket", ["2", "3"])
 def test_remove_not_existing_folder(bucket):
     path = "test-remove-not-existing"
-    boto3_client = create_storage_client()
+    minio_client = create_storage_client()
 
-    assert not boto3_client.remove_folder_objects(bucket, path)
+    assert not minio_client.remove_folder_objects(bucket, path)
 
 
 @pytest.mark.parametrize(
@@ -205,8 +204,8 @@ def test_remove_not_existing_folder(bucket):
 def test_get_existing_folder(bucket_prefix, bucket, bucket_name, object_name, path, object_path):
     resource = "/".join([path, object_name])
 
-    boto3_client = create_storage_client(bucket_prefix)
-    boto3_client.put_project_object({"test": True}, bucket, resource)
+    minio_client = create_storage_client(bucket_prefix)
+    minio_client.put_project_object({"test": True}, bucket, resource)
 
     headers = {
         "x-amz-date": "20231124T123217Z",
@@ -244,10 +243,10 @@ def test_get_existing_folder(bucket_prefix, bucket, bucket_name, object_name, pa
 def test_remove_existing_folder(bucket_prefix, bucket, bucket_name, object_name, path, object_path):
     resource = "/".join([path, object_name])
 
-    boto3_client = create_storage_client(bucket_prefix)
-    boto3_client.put_project_object({"test": True}, bucket, resource)
+    minio_client = create_storage_client(bucket_prefix)
+    minio_client.put_project_object({"test": True}, bucket, resource)
 
-    assert boto3_client.remove_folder_objects(bucket, path)
+    assert minio_client.remove_folder_objects(bucket, path)
     headers = {
         "x-amz-date": "20231124T123217Z",
         "x-amz-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -262,9 +261,9 @@ def test_remove_existing_folder(bucket_prefix, bucket, bucket_name, object_name,
 
 def test_list_not_existing_folder():
     path = "test"
-    boto3_client = create_storage_client()
+    minio_client = create_storage_client()
 
-    assert boto3_client.get_folder_objects("4", path) == []
+    assert minio_client.get_folder_objects("4", path) == []
 
 
 @pytest.mark.parametrize(
@@ -284,10 +283,10 @@ def test_list_not_existing_folder():
 def test_list_existing_folder(bucket_prefix, bucket, bucket_name, object_name, path, object_path):
     resource = "/".join([path, object_name])
 
-    boto3_client = create_storage_client(bucket_prefix)
-    boto3_client.put_project_object({"test": True}, bucket, resource, using_json=True)
+    minio_client = create_storage_client(bucket_prefix)
+    minio_client.put_project_object({"test": True}, bucket, resource, using_json=True)
 
-    assert boto3_client.get_folder_objects(bucket, path) == [resource]
+    assert minio_client.get_folder_objects(bucket, path) == [resource]
 
 
 @pytest.mark.parametrize(
@@ -302,13 +301,13 @@ def test_list_folder_not_recursive(bucket_prefix, bucket):
     path = "suggestion_model/"
     model_folder = f"{path}suggestion_model_2026-07-01"
 
-    boto3_client = create_storage_client(bucket_prefix)
-    boto3_client.put_project_object({"test": True}, bucket, f"{model_folder}/boost_model.pickle", using_json=True)
-    boto3_client.put_project_object(
+    minio_client = create_storage_client(bucket_prefix)
+    minio_client.put_project_object({"test": True}, bucket, f"{model_folder}/boost_model.pickle", using_json=True)
+    minio_client.put_project_object(
         {"test": True}, bucket, f"{model_folder}/data_features_config.pickle", using_json=True
     )
 
-    assert boto3_client.get_folder_objects(bucket, path) == [model_folder]
+    assert minio_client.get_folder_objects(bucket, path) == [model_folder]
 
 
 def test_list_dir_separators():
@@ -317,10 +316,10 @@ def test_list_dir_separators():
     path = "test/"
     resource = path + object_name
 
-    boto3_client = create_storage_client()
-    boto3_client.put_project_object({"test": True}, bucket, resource, using_json=True)
+    minio_client = create_storage_client()
+    minio_client.put_project_object({"test": True}, bucket, resource, using_json=True)
 
-    assert boto3_client.get_folder_objects(bucket, path) == [resource]
+    assert minio_client.get_folder_objects(bucket, path) == [resource]
 
 
 @pytest.mark.parametrize(
@@ -347,16 +346,16 @@ def test_list_dir_separators():
 def test_remove_project_objects(bucket_prefix, bucket, bucket_name, object_name, path, object_path):
     resource = "/".join([path, object_name])
 
-    boto3_client = create_storage_client(bucket_prefix)
-    boto3_client.put_project_object({"test": True}, bucket, resource, using_json=True)
+    minio_client = create_storage_client(bucket_prefix)
+    minio_client.put_project_object({"test": True}, bucket, resource, using_json=True)
 
-    result = boto3_client.get_project_object(bucket, resource, using_json=True)
+    result = minio_client.get_project_object(bucket, resource, using_json=True)
     assert isinstance(result, dict)
     assert result["test"] is True
 
-    boto3_client.remove_project_objects(bucket, [resource])
+    minio_client.remove_project_objects(bucket, [resource])
     with pytest.raises(ValueError):
-        boto3_client.get_project_object(bucket, resource)
+        minio_client.get_project_object(bucket, resource)
 
 
 @pytest.mark.parametrize(
@@ -374,9 +373,9 @@ def test_remove_project_objects(bucket_prefix, bucket, bucket_name, object_name,
     ],
 )
 def test_bucket_postfix_write(bucket_prefix, bucket_postfix, bucket, bucket_name, object_name, object_path):
-    boto3_client = create_storage_client(bucket_prefix, bucket_postfix)
+    minio_client = create_storage_client(bucket_prefix, bucket_postfix)
 
-    boto3_client.put_project_object({"test_postfix": True}, bucket, object_name, using_json=True)
+    minio_client.put_project_object({"test_postfix": True}, bucket, object_name, using_json=True)
 
     headers = {
         "x-amz-date": "20231124T123217Z",
@@ -404,7 +403,7 @@ def test_bucket_postfix_write(bucket_prefix, bucket_postfix, bucket, bucket_name
     ],
 )
 def test_bucket_postfix_read(bucket_prefix, bucket_postfix, bucket, bucket_name, object_name, object_path):
-    boto3_client = create_storage_client(bucket_prefix, bucket_postfix)
+    minio_client = create_storage_client(bucket_prefix, bucket_postfix)
 
     headers = {
         "x-amz-date": "20231124T124147Z",
@@ -415,7 +414,7 @@ def test_bucket_postfix_read(bucket_prefix, bucket_postfix, bucket, bucket_name,
     }
     requests.put(get_url(bucket_name, object_path), headers=headers, data='{"test_postfix": true}'.encode("utf-8"))
 
-    result = boto3_client.get_project_object(bucket, object_name, using_json=True)
+    result = minio_client.get_project_object(bucket, object_name, using_json=True)
     assert isinstance(result, dict)
     assert result["test_postfix"] is True
 
@@ -429,8 +428,8 @@ def test_bucket_postfix_read(bucket_prefix, bucket_postfix, bucket, bucket_name,
 )
 def test_bucket_postfix_object_exists(bucket_prefix, bucket_postfix, bucket, bucket_name):
     object_name = f"{random_alphanumeric(16)}.json"
-    boto3_client = create_storage_client(bucket_prefix, bucket_postfix)
+    minio_client = create_storage_client(bucket_prefix, bucket_postfix)
 
-    boto3_client.put_project_object({"test": True}, bucket, object_name)
+    minio_client.put_project_object({"test": True}, bucket, object_name)
 
-    assert boto3_client.does_object_exists(bucket, object_name)
+    assert minio_client.does_object_exists(bucket, object_name)

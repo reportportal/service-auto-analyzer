@@ -19,7 +19,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from app.commons import logging
 from app.commons.model.launch_objects import ApplicationConfig
-from app.commons.object_saving.blob_storage import PATH_SEPARATOR, BlobStorage
+from app.storage.blob_storage import PATH_SEPARATOR, BlobStorage
 
 LOGGER = logging.getLogger("analyzerApp.boto3Client")
 

@@ -25,7 +25,8 @@ import scipy.stats as stats
 from imblearn.over_sampling import BorderlineSMOTE
 from sklearn.model_selection import train_test_split
 
-from app.commons import logging, namespace_finder, object_saving
+from app import storage
+from app.commons import logging, namespace_finder
 from app.commons.model.db import Hit
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.ml import ModelType, TrainInfo
@@ -528,7 +529,7 @@ class AnalysisModelTraining:
         self.model_class = model_class if model_class else CustomBoostingDecisionMaker
 
         if self.baseline_folder:
-            baseline_model = BoostingDecisionMaker(object_saving.create_filesystem(self.baseline_folder))
+            baseline_model = BoostingDecisionMaker(storage.create_filesystem(self.baseline_folder))
             baseline_model.load_model()
             self.baseline_model = baseline_model
             # Take features from baseline model if this is retraining
@@ -761,7 +762,7 @@ class AnalysisModelTraining:
 
         LOGGER.info(f'Train "{self.model_type.name}" model using class: {self.model_class.__name__}')
         new_model = self.model_class(
-            object_saving.create(self.app_config, project_id=project_info.project, path=new_model_folder),
+            storage.create(self.app_config, project_id=project_info.project, path=new_model_folder),
             features=self.features,
             monotonous_features=self.monotonous_features,
             n_estimators=self.n_estimators,

@@ -25,10 +25,10 @@ from app.commons.model.launch_objects import (
 )
 from app.commons.model_chooser import ModelChooser
 from app.commons.namespace_finder import NamespaceFinder
-from app.commons.object_saving import ObjectSaver
 from app.commons.trigger_manager import TriggerManager
 from app.db.db_access import DbAccess
 from app.service.clean_index_service import CleanIndexService
+from app.storage import ObjectSaver
 from test import APP_CONFIG, DEFAULT_BOOST_LAUNCH
 from test.replies import payload
 

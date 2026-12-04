@@ -17,11 +17,10 @@ from typing import Generator
 
 import pytest
 
-from app.commons import object_saving
+from app import storage
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.ml import ModelType
 from app.commons.model_chooser import ModelChooser
-from app.commons.object_saving import ObjectSaver
 from app.ml.models import (
     BoostingDecisionMaker,
     CustomBoostingDecisionMaker,
@@ -29,6 +28,7 @@ from app.ml.models import (
     DefectTypeModel,
     MlModel,
 )
+from app.storage import ObjectSaver
 from app.utils import file_utils
 
 # Test constants for deterministic project IDs
@@ -45,7 +45,7 @@ GLOBAL_AA_MODEL_TAGS = ["auto_analysis_model/model", "custom boosting model"]
 
 def get_object_saver(app_config: ApplicationConfig, project_id: int, model_type: ModelType) -> ObjectSaver:
     """Create an ObjectSaver for the given project ID and model type."""
-    return object_saving.create(app_config, project_id=project_id, path=f"{model_type.name}_model/model")
+    return storage.create(app_config, project_id=project_id, path=f"{model_type.name}_model/model")
 
 
 class TestModelChooserChooseModel:
@@ -111,7 +111,7 @@ class TestModelChooserChooseModel:
     @pytest.fixture(scope="session")
     def global_dt_model_test(self, search_config: SearchConfig) -> DefectTypeModel:
         """Load the global DefectTypeModel from the configured global model folder."""
-        model = DefectTypeModel(object_saving.create_filesystem(search_config.GlobalDefectTypeModelFolder))
+        model = DefectTypeModel(storage.create_filesystem(search_config.GlobalDefectTypeModelFolder))
         model.load_model()
         return model
 

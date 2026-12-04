@@ -21,7 +21,7 @@ import pytest
 import pytest_asyncio
 from aio_pika.tools import CallbackCollection
 
-from app.amqp.async_amqp import AsyncAmqpClient
+from app.commons.async_amqp import AsyncAmqpClient
 from app.commons.model.launch_objects import ApplicationConfig
 
 LOGGER_NAME = "analyzerApp.asyncAmqp"
@@ -43,7 +43,7 @@ def connection() -> mock.Mock:
 @pytest_asyncio.fixture
 async def client(connection: mock.Mock) -> AsyncAmqpClient:
     client = AsyncAmqpClient(ApplicationConfig(amqpUrl="amqp://user:secret@rabbitmq:5672"))
-    with mock.patch("app.amqp.async_amqp.aio_pika.connect_robust", mock.AsyncMock(return_value=connection)):
+    with mock.patch("app.commons.async_amqp.aio_pika.connect_robust", mock.AsyncMock(return_value=connection)):
         await client.connect()
     return client
 

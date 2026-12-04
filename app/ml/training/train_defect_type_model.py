@@ -24,7 +24,8 @@ import numpy as np
 import scipy.stats as stats
 from sklearn.model_selection import train_test_split
 
-from app.commons import logging, object_saving
+from app import storage
+from app.commons import logging
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemIndexData
@@ -271,7 +272,7 @@ class DefectTypeModelTraining:
         self.search_cfg = search_cfg
         self.db_access = db_access or OsDbAccess(app_config, search_cfg)
         if search_cfg.GlobalDefectTypeModelFolder:
-            baseline_model = DefectTypeModel(object_saving.create_filesystem(search_cfg.GlobalDefectTypeModelFolder))
+            baseline_model = DefectTypeModel(storage.create_filesystem(search_cfg.GlobalDefectTypeModelFolder))
             baseline_model.load_model()
             self.baseline_model = baseline_model
         self.model_chooser = model_chooser
@@ -318,7 +319,7 @@ class DefectTypeModelTraining:
 
         LOGGER.info(f'Train "{ModelType.defect_type.name}" model using class: {self.model_class.__name__}')
         new_model = self.model_class(
-            object_saving.create(self.app_config, project_info.project, new_model_folder),
+            storage.create(self.app_config, project_info.project, new_model_folder),
             n_estimators=self.search_cfg.DefectTypeModelNumEstimators,
         )
 

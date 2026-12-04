@@ -21,7 +21,7 @@ import sys
 HEAVY_MODULES = ["sklearn", "nltk", "scipy", "numpy", "xgboost", "gensim", "app.service"]
 COORDINATOR_MODULES = [
     "app.main",
-    "app.amqp.async_amqp",
+    "app.commons.async_amqp",
     "app.db.os_client",
     "app.commons.processing",
     "app.coordinator.coordinator",

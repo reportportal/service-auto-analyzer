@@ -21,8 +21,8 @@ import time
 from collections import deque
 from typing import Any, Awaitable, Callable, Final, Optional, Protocol
 
-from app.amqp.async_amqp import AsyncAmqpClient
 from app.commons import logging
+from app.commons.async_amqp import AsyncAmqpClient
 from app.commons.model.launch_objects import ApplicationConfig
 from app.commons.model.processing import ProcessingItem, ProcessingResult, Reply, ReplyType
 from app.coordinator import keys, messages

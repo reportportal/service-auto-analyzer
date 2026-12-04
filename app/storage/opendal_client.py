@@ -22,8 +22,8 @@ from opendal import exceptions as opendal_exceptions
 
 from app.commons import logging
 from app.commons.model.launch_objects import ApplicationConfig
-from app.commons.object_saving.blob_storage import PATH_SEPARATOR, BlobStorage
-from app.commons.object_saving.storage import unify_path_separator
+from app.storage.blob_storage import PATH_SEPARATOR, BlobStorage
+from app.storage.storage import unify_path_separator
 from app.utils.utils import put_if_set
 
 LOGGER = logging.getLogger("analyzerApp.openDalClient")

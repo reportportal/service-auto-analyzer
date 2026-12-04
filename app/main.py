@@ -26,8 +26,8 @@ import warnings
 from sys import exit
 from typing import Any, Optional
 
-from app.amqp.async_amqp import AsyncAmqpClient
 from app.commons import logging as my_logging
+from app.commons.async_amqp import AsyncAmqpClient
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.ml import ModelType
 from app.coordinator.budget import IntakeBudget

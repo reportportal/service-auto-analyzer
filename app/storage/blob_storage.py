@@ -22,7 +22,7 @@ from abc import ABCMeta
 from typing import Any
 
 from app.commons.model.launch_objects import ApplicationConfig
-from app.commons.object_saving.storage import Storage, unify_path_separator
+from app.storage.storage import Storage, unify_path_separator
 
 PATH_SEPARATOR = "/"  # Despite the possibility of deploying on Windows, all our configurations use Unix-like paths
 

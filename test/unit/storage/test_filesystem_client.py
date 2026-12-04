@@ -18,7 +18,7 @@ import os
 import pytest
 
 from app.commons.model.launch_objects import ApplicationConfig
-from app.commons.object_saving.filesystem_saver import FilesystemSaver
+from app.storage.filesystem_client import FilesystemSaver
 from test import random_alphanumeric
 
 CREATED_FILES_AND_FOLDERS = []

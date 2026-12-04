@@ -19,7 +19,7 @@ from minio.error import MinioException, S3Error
 
 from app.commons import logging
 from app.commons.model.launch_objects import ApplicationConfig
-from app.commons.object_saving.blob_storage import BlobStorage
+from app.storage.blob_storage import BlobStorage
 
 LOGGER = logging.getLogger("analyzerApp.minioClient")
 

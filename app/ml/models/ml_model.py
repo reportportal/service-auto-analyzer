@@ -15,7 +15,7 @@
 from abc import ABCMeta, abstractmethod
 from typing import Any, Iterable
 
-from app.commons.object_saving.object_saver import ObjectSaver
+from app.storage.object_saver import ObjectSaver
 
 
 class MlModel(metaclass=ABCMeta):

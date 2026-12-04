@@ -20,7 +20,7 @@ from typing import Any
 
 from app.commons import logging
 from app.commons.model.launch_objects import ApplicationConfig
-from app.commons.object_saving.storage import Storage, unify_path_separator
+from app.storage.storage import Storage, unify_path_separator
 from app.utils import utils
 
 logger = logging.getLogger("analyzerApp.filesystemSaver")

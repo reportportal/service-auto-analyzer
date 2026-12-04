@@ -72,7 +72,6 @@ def _prepare_log_data(log: Log, log_order: int, number_of_lines: int) -> LogData
     only_numbers = prepared_log.exception_message_numbers
     potential_status_codes = prepared_log.exception_message_potential_status_codes
     found_exceptions = prepared_log.exception_found
-    found_exceptions_extended = prepared_log.exception_found_extended
     detected_message_extended = text_processing.enrich_text_with_method_and_classes(prepared_log.exception_message)
     detected_message_without_params_extended = text_processing.enrich_text_with_method_and_classes(
         prepared_log.exception_message_no_params
@@ -86,7 +85,6 @@ def _prepare_log_data(log: Log, log_order: int, number_of_lines: int) -> LogData
     message_without_params_and_brackets = prepared_log.message_no_params
     found_tests_and_methods = prepared_log.test_and_methods_extended
     urls = prepared_log.exception_message_urls
-    paths = prepared_log.exception_message_paths
     message_params = prepared_log.exception_message_params
 
     # Apply text cleanup operations
@@ -98,7 +96,6 @@ def _prepare_log_data(log: Log, log_order: int, number_of_lines: int) -> LogData
         "stacktrace": stacktrace,
         "only_numbers": only_numbers,
         "found_exceptions": found_exceptions,
-        "found_exceptions_extended": found_exceptions_extended,
         "detected_message_extended": detected_message_extended,
         "detected_message_without_params_extended": detected_message_without_params_extended,
         "stacktrace_extended": stacktrace_extended,
@@ -126,7 +123,6 @@ def _prepare_log_data(log: Log, log_order: int, number_of_lines: int) -> LogData
         message=text_fields["message"],
         message_for_clustering=text_fields["message_for_clustering"],
         message_lines=text_processing.calculate_line_number(prepared_log.clean_message, text_processing.LINE_LENGTH),
-        message_words_number=len(text_processing.split_words(prepared_log.clean_message, split_urls=False)),
         message_extended=text_fields["message_extended"],
         message_without_params_extended=text_fields["message_without_params_extended"],
         message_without_params_and_brackets=text_fields["message_without_params_and_brackets"],
@@ -140,10 +136,8 @@ def _prepare_log_data(log: Log, log_order: int, number_of_lines: int) -> LogData
         only_numbers=text_fields["only_numbers"],
         potential_status_codes=potential_status_codes,
         found_exceptions=text_fields["found_exceptions"],
-        found_exceptions_extended=text_fields["found_exceptions_extended"],
         found_tests_and_methods=found_tests_and_methods,
         urls=urls,
-        paths=paths,
         message_params=message_params,
         whole_message=whole_message,
     )
@@ -191,7 +185,6 @@ def prepare_test_items(
             TestItemIndexData(
                 test_item_id=str(test_item.testItemId),
                 test_item_name=test_item_name,
-                unique_id=test_item.uniqueId,
                 test_case_hash=test_item.testCaseHash,
                 launch_id=str(launch.launchId),
                 launch_name=launch.launchName,

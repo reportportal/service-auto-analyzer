@@ -16,7 +16,6 @@ def _make_index_item(item_id: str, issue_type: str = "pb001") -> TestItemIndexDa
     return TestItemIndexData(
         test_item_id=str(item_id),
         test_item_name=f"item-{item_id}",
-        unique_id=f"uid-{item_id}",
         test_case_hash=1,
         launch_id="10",
         launch_name="launch",

@@ -37,7 +37,6 @@ def _make_log_data(log_id: str, log_order: int, message: str, potential_status_c
         original_message=message,
         message=message,
         message_lines=1,
-        message_words_number=2,
         message_extended=message,
         message_without_params_extended=message,
         message_without_params_and_brackets=message,
@@ -51,10 +50,8 @@ def _make_log_data(log_id: str, log_order: int, message: str, potential_status_c
         only_numbers="",
         potential_status_codes=potential_status_codes,
         found_exceptions="",
-        found_exceptions_extended="",
         found_tests_and_methods="",
         urls="",
-        paths="",
         message_params="",
         whole_message=message,
     )

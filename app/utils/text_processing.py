@@ -27,13 +27,6 @@ from sklearn.metrics.pairwise import cosine_similarity
 
 from app.commons.model.launch_objects import SimilarityResult
 
-try:
-    from app.commons import logging
-except ImportError:
-    import logging  # type: ignore
-
-logger = logging.getLogger("analyzerApp.utils.textProcessing")
-
 STOPWORDS = nltk.corpus.stopwords.words("english")
 STOPWORDS_ALL = set(STOPWORDS)
 LEMMATIZER = WordNetLemmatizer()
@@ -718,34 +711,6 @@ def extract_urls(text: str) -> list[str]:
     return all_urls
 
 
-WINDOWS_PATHS = r"""
-        (?:^|\s|"|'|`)      # start of line, space, quote
-        [A-Za-z]:\\         # drive letter + back-slash
-        (?:[^:\\\r\n]+\\)*  # zero or more sub-dirs — NO colon allowed!
-        [^\s\\:\r\n]+       # final component: no space, back-slash or colon
-    """
-POSIX_PATHS = r"""
-        (?:^|\s|"|'|`)             # start of line, space, quote
-        /                          # leading slash
-        (?:                        # 0+ "segment/" blocks
-            (?:\\.|[^/\\\s\r\n])+ /  # seg may contain backslash-escapes
-        )*                         # 0+ segments
-        (?:\\.|[^/\\\s\r\n])+      # final segment
-    """
-PATH_REGEX = re.compile(rf"{WINDOWS_PATHS}|{POSIX_PATHS}", re.VERBOSE)
-
-
-def extract_paths(text_without_urls: str) -> list[str]:
-    all_unique = set()
-    all_paths = []
-    for param in PATH_REGEX.findall(text_without_urls):
-        path = param.strip()
-        if path and path not in all_unique:
-            all_unique.add(path)
-            all_paths.append(path)
-    return all_paths
-
-
 def extract_message_params(text: str) -> list[str]:
     all_unique = set()
     all_params = []
@@ -762,21 +727,6 @@ def extract_message_params(text: str) -> list[str]:
 def build_url(main_url: str, url_params: list) -> str:
     """Build url by concatenating url and url_params"""
     return main_url + "/" + "/".join(url_params)
-
-
-def enrich_found_exceptions(text):
-    unique_words = set()
-    new_words = []
-    for word in text.split(" "):
-        word_parts = word.split(".")
-        new_words.append(word)
-        unique_words.add(word)
-        for i in [2, 1]:
-            new_word_part = ".".join(word_parts[-i:])
-            if new_word_part not in unique_words:
-                new_words.append(new_word_part)
-                unique_words.add(new_word_part)
-    return " ".join(new_words)
 
 
 def transform_string_feature_range_into_list(text: str) -> list[int]:
@@ -894,39 +844,6 @@ def replace_tokens_with_readable_text(text: str) -> str:
     updated_text = updated_text.replace(HEX_TAG, READABLE_HEX)
     updated_text = updated_text.replace(TOKEN_TAG, READABLE_TOKEN)
     return updated_text
-
-
-URL_TAG = "SPECIALURL"
-
-
-def remove_urls(message: str, urls_list: list[str]) -> str:
-    """
-    Remove URLs from exception message.
-
-    Replace URLs with a special tag to normalize exception messages.
-
-    :param str message: Exception message to process
-    :param list[str] urls_list: List of URLs to be removed
-
-    :return: Exception message with URLs replaced by special tag
-    :rtype: str
-    """
-    result = message
-    if not message or not urls_list:
-        return result
-
-    # Sort URLs by length in descending order to avoid partial replacements
-    for url in sorted(urls_list, key=len, reverse=True):
-        result = result.replace(url, URL_TAG)
-        # Also try with URL-encoded version
-        # noinspection PyBroadException
-        try:
-            encoded_url = urllib.parse.quote(url)
-            if encoded_url != url:
-                result = result.replace(encoded_url, URL_TAG)
-        except Exception:
-            logger.warning("Failed to encode URL: %s", url)
-    return result
 
 
 SPECIAL_CHARACTERS_PATTERN = re.compile(r"[.:/\\{}()\[\]\"',\-+=!@#$%^&*<>?|~`;_]")

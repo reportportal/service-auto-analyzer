@@ -67,7 +67,7 @@ BOOST_NEUTRAL = 1.0
 """No emphasis. For a clause that carries the query on its own, so its weight cannot rank anything."""
 
 BOOST_SUPPORTING = 2.0
-"""A field that corroborates a match without identifying it: numbers, params, URLs, paths."""
+"""A field that corroborates a match without identifying it, such as the Test Item name."""
 
 BOOST_MESSAGE = 4.0
 """The primary message field a candidate is matched on."""
@@ -110,7 +110,6 @@ ITEM_LOG_SOURCE_FIELDS = [
 TEST_ITEM_SOURCE_FIELDS = [
     "test_item_id",
     "test_item_name",
-    "unique_id",
     "test_case_hash",
     "launch_id",
     "launch_name",
@@ -149,10 +148,8 @@ INNER_HITS_SOURCE = [
     "logs.only_numbers",
     POTENTIAL_STATUS_CODES_FIELD,
     LOGS_FOUND_EXCEPTIONS_FIELD,
-    "logs.found_exceptions_extended",
     "logs.found_tests_and_methods",
     "logs.urls",
-    "logs.paths",
     "logs.message_params",
     "logs.whole_message",
 ]

@@ -37,6 +37,9 @@ class LogData(ClusterLogData):
 
     Represents a single log entry within a Test Item, containing preprocessed
     message fields, stack trace information, and metadata for analysis.
+
+    Fields declared with ``exclude=True`` are calculated for the Test Items of a request only: they are not stored in
+    the index, so they are always empty in Test Items read from storage.
     """
 
     log_id: str = Field(description="Unique identifier for the log entry")
@@ -45,12 +48,13 @@ class LogData(ClusterLogData):
     original_message: Optional[str] = Field(default=None, description="Raw log message for display")
     message: Optional[str] = Field(default=None, description="Cleaned message (garbage removed)")
     message_for_clustering: Optional[str] = Field(
-        default=None, description="Cleaned message for clustering (less removed text)"
+        default=None, exclude=True, description="Cleaned message for clustering (less removed text), not stored"
     )
     message_lines: Optional[int] = Field(
-        default=None, description="Number of lines in message, long lines are counted in 100 characters chunks"
+        default=None,
+        exclude=True,
+        description="Number of lines in message, long lines are counted in 100 characters chunks, not stored",
     )
-    message_words_number: Optional[int] = Field(default=None, description="Word count in message")
     message_extended: Optional[str] = Field(default=None, description="Message with enriched class/method names")
     message_without_params_extended: Optional[str] = Field(
         default=None, description="Message without params, enriched"
@@ -70,11 +74,8 @@ class LogData(ClusterLogData):
     stacktrace: Optional[str] = Field(default=None, description="Stack trace portion")
     stacktrace_extended: Optional[str] = Field(default=None, description="Enriched stack trace")
     only_numbers: Optional[str] = Field(default=None, description="Extracted numeric values")
-    # TODO: the following field is barely used, subject to remove
-    found_exceptions_extended: Optional[str] = Field(default=None, description="Enriched exception names")
     found_tests_and_methods: Optional[str] = Field(default=None, description="Test method references")
     urls: Optional[str] = Field(default=None, description="URLs found in message")
-    paths: Optional[str] = Field(default=None, description="File paths found in message")
     message_params: Optional[str] = Field(default=None, description="Extracted parameters")
 
 
@@ -188,7 +189,6 @@ class TestItemIndexData(BaseModel):
 
     test_item_id: str = Field(description="Unique identifier for the Test Item")
     test_item_name: Optional[str] = Field(default=None, description="Name of the test (preprocessed)")
-    unique_id: Optional[str] = Field(default=None, description="Unique ID from ReportPortal")
     test_case_hash: Optional[int] = Field(default=None, description="Hash for test case grouping")
     launch_id: str = Field(description="Parent launch identifier")
     launch_name: Optional[str] = Field(default=None, description="Name of the launch")
@@ -229,6 +229,8 @@ class TestItemIndexData(BaseModel):
     def to_index_dict(self) -> dict[str, Any]:
         """
         Convert the model to a dictionary suitable for OpenSearch indexing.
+
+        Empty fields and fields which are not stored (declared with ``exclude=True``) are left out.
 
         :return: Dictionary representation ready for indexing
         """

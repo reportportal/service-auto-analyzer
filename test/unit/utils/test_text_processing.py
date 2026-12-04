@@ -442,11 +442,6 @@ def test_find_last_unique_texts(test_texts, expected_result):
     assert logs_left == expected_result
 
 
-def test_extract_paths():
-    paths = text_processing.extract_paths(read_file("test_res/test_logs/webdriver", "webdriver_unexpected_output.txt"))
-    assert paths is not None
-
-
 def test_detecting_messages():
     example_logs = get_fixture("example_logs.json", to_json=True)
     for idx, example in enumerate(example_logs):

@@ -16,6 +16,8 @@
 
 from app.commons.model.launch_objects import AnalyzerConf, Launch, Log, TestItem
 from app.commons.request_factory import prepare_test_items
+from app.db.os_client import TEST_ITEM_INDEX_MAPPINGS_FILE
+from app.utils.file_utils import read_resource_file
 
 
 class TestPrepareTestItem:
@@ -59,7 +61,6 @@ class TestPrepareTestItem:
         # Assert - Test Item level fields
         assert result.test_item_id == "12345"
         assert result.test_item_name == "test user login valid credentials"
-        assert result.unique_id == "auto:abc123def456"
         assert result.test_case_hash == 987654321
         assert result.launch_id == "100"
         assert result.launch_name == "nightly_regression"
@@ -80,7 +81,6 @@ class TestPrepareTestItem:
         assert log_data.original_message == log.message
         assert "nullpointerexception" in log_data.message.lower()
         assert log_data.message_lines > 0
-        assert log_data.message_words_number > 0
 
     def test_prepare_test_item_multiple_logs(self):
         """Test item preparation with multiple logs."""
@@ -318,6 +318,84 @@ class TestPrepareTestItem:
         assert isinstance(result_dict["logs"], list)
         assert len(result_dict["logs"]) == 1
         assert result_dict["logs"][0]["log_id"] == "4001"
+
+    def test_prepare_test_item_to_dict_leaves_out_not_stored_fields(self):
+        """Test that fields used for the request only are calculated, but not put into the indexed document."""
+        # Arrange
+        log = Log(
+            logId=4002,
+            logLevel=40000,
+            logTime=[2025, 1, 18, 9, 0, 0, 0],
+            message="java.lang.IllegalStateException: Error message\n\tat com.example.Service.call(Service.java:10)",
+        )
+        test_item = TestItem(
+            testItemId=88889,
+            testItemName="test_not_stored",
+            testCaseHash=889,
+            isAutoAnalyzed=False,
+            issueType="PB001",
+            startTime=[2025, 1, 18, 8, 59, 0, 0],
+            logs=[log],
+        )
+        launch = Launch(
+            launchId=601,
+            project=6,
+            launchName="daily",
+            launchStartTime=[2025, 1, 18, 8, 0, 0, 0],
+            analyzerConfig=AnalyzerConf(numberOfLogLines=-1),
+            testItems=[test_item],
+        )
+
+        # Act
+        result = prepare_test_items(launch)[0]
+        indexed_log = result.to_index_dict()["logs"][0]
+
+        # Assert
+        assert result.logs[0].message_for_clustering
+        assert result.logs[0].message_lines == 2
+        assert "message_for_clustering" not in indexed_log
+        assert "message_lines" not in indexed_log
+        assert indexed_log["original_message"] == log.message
+
+    def test_prepare_test_item_to_dict_fields_are_mapped(self):
+        """Test that every field of the indexed document is declared in the index mappings."""
+        # Arrange
+        log = Log(
+            logId=4003,
+            logLevel=40000,
+            logTime=[2025, 1, 18, 9, 0, 0, 0],
+            clusterId=1234567891,
+            clusterMessage="Error message",
+            message="java.lang.IllegalStateException: Error message 404 at http://example.com/api?id=1\n"
+            "\tat com.example.ServiceTest.testCall(ServiceTest.java:10)",
+        )
+        test_item = TestItem(
+            testItemId=88890,
+            testItemName="test_mapped",
+            uniqueId="auto:mapped",
+            testCaseHash=890,
+            isAutoAnalyzed=True,
+            issueType="PB001",
+            startTime=[2025, 1, 18, 8, 59, 0, 0],
+            logs=[log],
+        )
+        launch = Launch(
+            launchId=602,
+            project=6,
+            launchName="daily",
+            launchNumber=31,
+            launchStartTime=[2025, 1, 18, 8, 0, 0, 0],
+            analyzerConfig=AnalyzerConf(numberOfLogLines=-1),
+            testItems=[test_item],
+        )
+        mappings = read_resource_file(TEST_ITEM_INDEX_MAPPINGS_FILE, to_json=True)["properties"]
+
+        # Act
+        result_dict = prepare_test_items(launch)[0].to_index_dict()
+
+        # Assert
+        assert set(result_dict) - set(mappings) == set()
+        assert set(result_dict["logs"][0]) - set(mappings["logs"]["properties"]) == set()
 
     def test_prepare_multiple_test_items(self):
         """Test processing multiple test items within a single launch."""

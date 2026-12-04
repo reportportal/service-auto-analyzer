@@ -62,7 +62,6 @@ METRIC = "F1"
 ITEM_FIELDS_TO_RETRIEVE = [
     "test_item_id",
     "test_item_name",
-    "unique_id",
     "test_case_hash",
     "launch_id",
     "launch_name",

@@ -202,7 +202,6 @@ class SuggestService:
                     "test_item_id": "0",
                     "test_item_name": None,
                     "test_case_hash": None,
-                    "unique_id": None,
                     "logs": found_test_item.get_sorted_logs(),
                 }
             )

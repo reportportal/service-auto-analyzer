@@ -7,9 +7,6 @@
       "type": "text",
       "analyzer": "standard_english_analyzer"
     },
-    "unique_id": {
-      "type": "keyword"
-    },
     "test_case_hash": {
       "type": "keyword"
     },
@@ -20,7 +17,8 @@
       "type": "keyword"
     },
     "launch_number": {
-      "type": "keyword"
+      "type": "keyword",
+      "index": false
     },
     "launch_start_time": {
       "type": "date",
@@ -31,13 +29,14 @@
       "format": "yyyy-MM-dd HH:mm:ss||yyyy-MM-dd"
     },
     "log_count": {
-      "type": "integer"
+      "type": "integer",
+      "index": false
     },
     "issue_type": {
-        "type": "keyword"
+      "type": "keyword"
     },
     "is_auto_analyzed": {
-        "type": "boolean"
+      "type": "boolean"
     },
     "error_hash": {
       "type": "keyword"
@@ -49,7 +48,8 @@
           "type": "keyword"
         },
         "log_order": {
-          "type": "integer"
+          "type": "integer",
+          "index": false
         },
         "log_time": {
           "type": "date",
@@ -76,27 +76,21 @@
           "type": "text",
           "analyzer": "standard_english_analyzer"
         },
-        "message_lines": {
-          "type": "integer"
-        },
-        "message_words_number": {
-          "type": "integer"
-        },
         "message_extended": {
           "type": "text",
           "analyzer": "standard_english_analyzer"
         },
         "message_without_params_extended": {
           "type": "text",
-          "analyzer": "standard_english_analyzer"
+          "index": false
         },
         "message_without_params_and_brackets": {
           "type": "text",
-          "analyzer": "standard_english_analyzer"
+          "index": false
         },
         "detected_message": {
           "type": "text",
-          "analyzer": "standard_english_analyzer"
+          "index": false
         },
         "detected_message_with_numbers": {
           "type": "text",
@@ -112,19 +106,19 @@
         },
         "detected_message_without_params_and_brackets": {
           "type": "text",
-          "analyzer": "standard_english_analyzer"
+          "index": false
         },
         "stacktrace": {
           "type": "text",
-          "analyzer": "standard_english_analyzer"
+          "index": false
         },
         "stacktrace_extended": {
           "type": "text",
-          "analyzer": "standard_english_analyzer"
+          "index": false
         },
         "only_numbers": {
           "type": "text",
-          "analyzer": "standard_english_analyzer"
+          "index": false
         },
         "potential_status_codes": {
           "type": "text",
@@ -139,25 +133,17 @@
           "type": "text",
           "analyzer": "standard_english_analyzer"
         },
-        "found_exceptions_extended": {
-          "type": "text",
-          "analyzer": "standard_english_analyzer"
-        },
         "found_tests_and_methods": {
           "type": "text",
-          "analyzer": "standard_english_analyzer"
+          "index": false
         },
         "urls": {
           "type": "text",
-          "analyzer": "standard_english_analyzer"
-        },
-        "paths": {
-          "type": "text",
-          "analyzer": "standard_english_analyzer"
+          "index": false
         },
         "message_params": {
           "type": "text",
-          "analyzer": "standard_english_analyzer"
+          "index": false
         },
         "whole_message": {
           "type": "text",
@@ -169,13 +155,15 @@
       "type": "nested",
       "properties": {
         "log_ids": {
-          "type": "keyword"
+          "type": "keyword",
+          "index": false
         },
         "log_level": {
           "type": "integer"
         },
         "cluster_id": {
-          "type": "keyword"
+          "type": "keyword",
+          "index": false
         },
         "cluster_message": {
           "type": "text",
@@ -186,7 +174,7 @@
         },
         "potential_status_codes": {
           "type": "text",
-          "analyzer": "standard_english_analyzer",
+          "index": false,
           "fields": {
             "exact": {
               "type": "keyword"

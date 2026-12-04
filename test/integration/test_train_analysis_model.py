@@ -27,7 +27,6 @@ def _make_log_data(log_id: str, log_order: int, message: str) -> LogData:
         original_message=message,
         message=message,
         message_lines=1,
-        message_words_number=2,
         message_extended=message,
         message_without_params_extended=message,
         message_without_params_and_brackets=message,
@@ -41,10 +40,8 @@ def _make_log_data(log_id: str, log_order: int, message: str) -> LogData:
         only_numbers="",
         potential_status_codes="",
         found_exceptions="",
-        found_exceptions_extended="",
         found_tests_and_methods="",
         urls="",
-        paths="",
         message_params="",
         whole_message=message,
     )
@@ -107,7 +104,6 @@ def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> None:
     request_item = TestItemIndexData(
         test_item_id="1001",
         test_item_name="login test",
-        unique_id="uid-1001",
         test_case_hash=321,
         launch_id="10",
         launch_name="launch",
@@ -124,7 +120,6 @@ def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> None:
     candidate_pb = TestItemIndexData(
         test_item_id="2001",
         test_item_name="candidate pb",
-        unique_id="uid-2001",
         test_case_hash=321,
         launch_id="11",
         launch_name="launch",
@@ -145,7 +140,6 @@ def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> None:
     candidate_ab = TestItemIndexData(
         test_item_id="2002",
         test_item_name="candidate ab",
-        unique_id="uid-2002",
         test_case_hash=321,
         launch_id="11",
         launch_name="launch",
@@ -166,7 +160,6 @@ def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> None:
     candidate_si = TestItemIndexData(
         test_item_id="2003",
         test_item_name="candidate si",
-        unique_id="uid-2003",
         test_case_hash=321,
         launch_id="11",
         launch_name="launch",
@@ -269,7 +262,6 @@ def _make_item(test_item_id: str, issue_type: str, message: str) -> TestItemInde
     return TestItemIndexData(
         test_item_id=test_item_id,
         test_item_name=f"item {test_item_id}",
-        unique_id=f"uid-{test_item_id}",
         test_case_hash=int(test_item_id),
         launch_id="10",
         launch_name="launch",

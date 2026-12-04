@@ -44,7 +44,6 @@ def _build_log(detected_message: str, log_id: str) -> LogData:
         original_message=detected_message,
         message=detected_message,
         message_lines=1,
-        message_words_number=1,
         message_extended=detected_message,
         message_without_params_extended=detected_message,
         message_without_params_and_brackets=detected_message,
@@ -58,10 +57,8 @@ def _build_log(detected_message: str, log_id: str) -> LogData:
         only_numbers="",
         potential_status_codes="",
         found_exceptions="",
-        found_exceptions_extended="",
         found_tests_and_methods="",
         urls="",
-        paths="",
         message_params="",
         whole_message=detected_message,
     )

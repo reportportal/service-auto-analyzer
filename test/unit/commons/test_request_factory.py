@@ -14,10 +14,13 @@
 
 """Unit tests for request_factory module."""
 
+import pytest
+
 from app.commons.model.launch_objects import AnalyzerConf, Launch, Log, TestItem
 from app.commons.request_factory import prepare_test_items
 from app.db.os_client import TEST_ITEM_INDEX_MAPPINGS_FILE
 from app.utils.file_utils import read_resource_file
+from test import read_file
 
 
 class TestPrepareTestItem:
@@ -612,3 +615,46 @@ class TestPrepareTestItem:
         assert result.log_count == 1
         assert len(result.logs) == 1
         assert result.logs[0].log_id == "8002"
+
+    @pytest.mark.parametrize(
+        "test_file, expected_status_codes",
+        [
+            ("stacktraces/invalid_calssification_status_code_200.txt", "400 200"),
+            ("stacktraces/invalid_calssification_status_code_500.txt", "400 500"),
+        ],
+    )
+    def test_prepare_test_item_potential_status_codes(self, test_file, expected_status_codes):
+        """Test that expected and actual status codes are captured from a status code assertion error."""
+        # Arrange
+        log = Log(
+            logId=9001,
+            logLevel=40000,
+            logTime=[2025, 1, 23, 13, 0, 0, 0],
+            message=read_file("test_res/test_logs", test_file),
+        )
+        test_item = TestItem(
+            testItemId=66666,
+            testItemName="status_code_item",
+            uniqueId="auto:status_code",
+            testCaseHash=666,
+            isAutoAnalyzed=False,
+            issueType="PB001",
+            startTime=[2025, 1, 23, 12, 59, 0, 0],
+            logs=[log],
+        )
+        launch = Launch(
+            launchId=1100,
+            project=11,
+            launchName="status_code_launch",
+            launchNumber=6,
+            launchStartTime=[2025, 1, 23, 12, 45, 0, 0],
+            analyzerConfig=AnalyzerConf(numberOfLogLines=-1),
+            testItems=[test_item],
+        )
+
+        # Act
+        result = prepare_test_items(launch, similarity_threshold_to_drop=1.0)[0]
+
+        # Assert
+        assert len(result.logs) == 1
+        assert result.logs[0].potential_status_codes == expected_status_codes

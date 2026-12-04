@@ -223,6 +223,7 @@ def build_app_config() -> ApplicationConfig:
     datastore_region = read_datastore_region(datastore_type)
     datastore_bucket_prefix = read_datastore_bucket_prefix()
     datastore_default_bucket_name = read_datastore_default_bucket_name(datastore_bucket_prefix)
+    datastore_path = (getenv_with_deprecated("DATASTORE_PATH", "FILESYSTEM_DEFAULT_PATH") or "storage").strip()
     return ApplicationConfig(
         # ES/OS settings
         # Mute Sonar about hardcoded HTTP URL, since this is a hostname inside a docker-compose file
@@ -273,7 +274,7 @@ def build_app_config() -> ApplicationConfig:
         datastoreGcsCredentialsPath=os.getenv("DATASTORE_GCS_CREDENTIALSPATH"),
         datastoreGcsEndpoint=os.getenv("DATASTORE_GCS_ENDPOINT"),
         datastoreOpendalOptions=parse_string_map(os.getenv("DATASTORE_OPENDAL_OPTIONS")),
-        filesystemDefaultPath=os.getenv("FILESYSTEM_DEFAULT_PATH", "storage").strip(),
+        filesystemDefaultPath=datastore_path,
         # HTTP endpoint settings
         analyzerHttpPort=int(os.getenv("ANALYZER_HTTP_PORT", "5001")),
         # Log settings

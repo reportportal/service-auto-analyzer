@@ -8,6 +8,7 @@
 - Requests of different projects are processed in parallel by a pool of worker processes, while requests of one project are still processed one at a time, in publish order, by @HardNorth
 - `ANALYZER_WORKERS`, `ANALYZER_TRAIN_WORKERS`, `ANALYZER_MAX_QUEUED_TASKS` and `ANALYZER_MAX_QUEUED_BYTES` config parameters, by @HardNorth
 - `ANALYZER_WORKERS=0` or `ANALYZER_TRAIN_WORKERS=0` stops consuming the queue, so two instances can split the `all` and `train` queues between them, by @HardNorth
+- `DATASTORE_PATH` config parameter for the `filesystem` datastore type, the same as in other ReportPortal services, by @HardNorth
 ### Changed
 - Auto-analysis runs as a chain of handlers, each of which analyzes the Test Items it can and passes the rest on, by @HardNorth
 - AMQP message processing moved to an asyncio coordinator on `aio-pika`: a hung task restarts only the worker which runs it, by @HardNorth
@@ -19,6 +20,8 @@
 - Matched logs of a found Test Item, including the request and relevant logs of a suggestion, are chosen by a log match score calculated by the analyzer instead of the OpenSearch score: it favors long matching logs over equal short ones and tolerates reworded messages, by @HardNorth
 - `esScore` of a suggestion is the sum of log match scores of all pairs of request and found logs, multiplied by 100 and rounded down, instead of the OpenSearch score: the analyzer doesn't read search engine scores anymore, by @HardNorth
 - Log fields which are read, but never searched, are not indexed in new indices: they are only stored, which makes indices smaller and indexing faster, by @HardNorth
+### Deprecated
+- `FILESYSTEM_DEFAULT_PATH` config parameter, use `DATASTORE_PATH` instead: it's used only if `DATASTORE_PATH` is not set. A deployment which sets a shared `DATASTORE_PATH` together with `FILESYSTEM_DEFAULT_PATH` for the analyzer must set the analyzer's `DATASTORE_PATH` to the old `FILESYSTEM_DEFAULT_PATH` value, otherwise the analyzer doesn't see the data it saved before, by @HardNorth
 ### Removed
 - `flask`, `flask-cors` and `Flask-WTF` dependencies, by @HardNorth
 - Unused `unique_id`, `logs.message_words_number`, `logs.found_exceptions_extended`, `logs.paths`, `logs.message_lines` and `logs.message_for_clustering` fields are not stored in indices anymore, by @HardNorth

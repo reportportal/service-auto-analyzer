@@ -160,6 +160,8 @@ DATASTORE_VARIABLES = [
     "DATASTORE_GCS_CREDENTIALSPATH",
     "DATASTORE_GCS_ENDPOINT",
     "DATASTORE_OPENDAL_OPTIONS",
+    "DATASTORE_PATH",
+    "FILESYSTEM_DEFAULT_PATH",
 ]
 
 
@@ -179,6 +181,7 @@ def datastore_settings(app_config: ApplicationConfig) -> dict[str, Any]:
         "postfix": app_config.datastoreBucketPostfix,
         "access_key": app_config.datastoreAccessKey,
         "secret_key": app_config.datastoreSecretKey,
+        "path": app_config.filesystemDefaultPath,
     }
 
 
@@ -199,6 +202,7 @@ def test_datastore_defaults(datastore_environment: pytest.MonkeyPatch):
         "postfix": "",
         "access_key": None,
         "secret_key": None,
+        "path": "storage",
     }
 
 
@@ -210,6 +214,7 @@ def test_datastore_new_variables_win_over_deprecated(datastore_environment: pyte
         "DATASTORE_BUCKETPREFIX": "new-",
         "DATASTORE_ACCESSKEY": "new-access",
         "DATASTORE_SECRETKEY": "new-secret",
+        "DATASTORE_PATH": "/data/new",
     }
     old_values = {
         "ANALYZER_BINSTORE_TYPE": "minio",
@@ -222,6 +227,7 @@ def test_datastore_new_variables_win_over_deprecated(datastore_environment: pyte
         "ANALYZER_BINARYSTORE_BUCKETPREFIX": "old-2-",
         "MINIO_ACCESS_KEY": "old-access",
         "MINIO_SECRET_KEY": "old-secret",
+        "FILESYSTEM_DEFAULT_PATH": "/data/old",
     }
     for name, value in {**new_values, **old_values}.items():
         datastore_environment.setenv(name, value)
@@ -237,6 +243,7 @@ def test_datastore_new_variables_win_over_deprecated(datastore_environment: pyte
         "postfix": "",
         "access_key": "new-access",
         "secret_key": "new-secret",
+        "path": "/data/new",
     }
     assert [str(warning.message) for warning in record] == [
         deprecation("ANALYZER_BINSTORE_TYPE", "DATASTORE_TYPE"),
@@ -247,6 +254,7 @@ def test_datastore_new_variables_win_over_deprecated(datastore_environment: pyte
         deprecation("ANALYZER_BINARYSTORE_MINIO_REGION", "DATASTORE_REGION"),
         deprecation("ANALYZER_BINSTORE_BUCKETPREFIX", "DATASTORE_BUCKETPREFIX"),
         deprecation("ANALYZER_BINARYSTORE_BUCKETPREFIX", "DATASTORE_BUCKETPREFIX"),
+        deprecation("FILESYSTEM_DEFAULT_PATH", "DATASTORE_PATH"),
         deprecation("MINIO_ACCESS_KEY", "DATASTORE_ACCESSKEY"),
         deprecation("MINIO_SECRET_KEY", "DATASTORE_SECRETKEY"),
     ]
@@ -275,6 +283,7 @@ def test_datastore_new_variables_win_over_deprecated(datastore_environment: pyte
             {"MINIO_ACCESS_KEY": "access", "MINIO_SECRET_KEY": "secret"},
             {"access_key": "access", "secret_key": "secret"},
         ),
+        ({"FILESYSTEM_DEFAULT_PATH": "/data/old"}, {"path": "/data/old"}),
     ],
 )
 def test_datastore_deprecated_variables_are_used(

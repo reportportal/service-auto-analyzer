@@ -14,7 +14,7 @@
 
 import asyncio
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -32,9 +32,9 @@ class FakeCoordinator:
         return {"name": "all", "connected": self.connected, "workers": [], "queued": 0}
 
 
-def make_opensearch(healthy: bool, interval: float = 20.0) -> tuple[DbHealth, Mock]:
-    os_client = Mock()
-    os_client.is_healthy = Mock(return_value=healthy)
+def make_opensearch(healthy: bool, interval: float = 20.0) -> tuple[DbHealth, AsyncMock]:
+    os_client = AsyncMock()
+    os_client.is_healthy = AsyncMock(return_value=healthy)
     return DbHealth.opensearch(ApplicationConfig(), interval=interval, os_client=os_client), os_client
 
 
@@ -140,7 +140,7 @@ async def test_background_check_runs_and_stops():
 
 @pytest.mark.asyncio
 async def test_unhealthy_postgresql():
-    db = DbHealth("PostgreSQL", "postgresql", Mock(return_value=False))
+    db = DbHealth("PostgreSQL", "postgresql", AsyncMock(return_value=False))
     await db.check()
     server = HealthServer(ApplicationConfig(), [FakeCoordinator()], db)  # type: ignore
 
@@ -163,6 +163,16 @@ def test_create_checks_configured_database(monkeypatch: pytest.MonkeyPatch):
     checker_class.assert_called_once_with(app_config)
     assert db.key == "postgresql"
     assert db.unhealthy_status == "PostgreSQL is not healthy"
+
+
+@pytest.mark.asyncio
+async def test_stop_closes_the_connections_of_the_check():
+    db, os_client = make_opensearch(True)
+    db.start()
+
+    await db.stop()
+
+    os_client.aclose.assert_awaited_once_with()
 
 
 def test_create_checks_opensearch_by_default():

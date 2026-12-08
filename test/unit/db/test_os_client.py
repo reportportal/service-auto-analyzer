@@ -22,7 +22,7 @@ from app.db.os_client import (
     get_test_item_index_name,
 )
 from app.utils import file_utils
-from test import APP_CONFIG
+from test import APP_CONFIG, collect
 
 PROJECT_ID = "42"
 
@@ -34,8 +34,7 @@ def app_config():
 
 @pytest.fixture
 def os_client_mock():
-    client = mock.Mock()
-    client.indices = mock.Mock()
+    client = mock.AsyncMock()
     client.indices.exists.return_value = True
     return client
 
@@ -88,7 +87,7 @@ def test_item():
     )
 
 
-def test_bulk_index_creates_index_and_calls_bulk(monkeypatch, os_client_mock, app_config, test_item):
+async def test_bulk_index_creates_index_and_calls_bulk(monkeypatch, os_client_mock, app_config, test_item):
     os_client_mock.indices.exists.return_value = False
     os_client_mock.indices.get.side_effect = Exception("missing index")
     os_client_mock.indices.create.return_value = {"acknowledged": True}
@@ -98,7 +97,7 @@ def test_bulk_index_creates_index_and_calls_bulk(monkeypatch, os_client_mock, ap
     monkeypatch.setattr("app.db.os_client.file_utils.read_resource_file", lambda *args, **kwargs: {})
 
     # noinspection PyUnusedLocal
-    def fake_bulk(
+    async def fake_bulk(
         self: Any, request: list, chunk_size: int, request_timeout: int, refresh: bool, raise_on_error: bool
     ):
         captured["client"] = self
@@ -107,10 +106,10 @@ def test_bulk_index_creates_index_and_calls_bulk(monkeypatch, os_client_mock, ap
         captured["refresh"] = refresh
         return len(request), []
 
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", fake_bulk)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_bulk", fake_bulk)
 
     client = OsClient(app_config, os_client=os_client_mock)
-    response = client.bulk_index(PROJECT_ID, [test_item], refresh=False, chunk_size=5)
+    response = await client.bulk_index(PROJECT_ID, [test_item], refresh=False, chunk_size=5)
 
     os_client_mock.indices.create.assert_called_once()
     assert captured["client"] is os_client_mock
@@ -125,11 +124,11 @@ def test_bulk_index_creates_index_and_calls_bulk(monkeypatch, os_client_mock, ap
     assert response.errors is False
 
 
-def test_bulk_update_issue_history_not_creates_index_and_return_error(monkeypatch, os_client_mock, app_config):
+async def test_bulk_update_issue_history_not_creates_index_and_return_error(monkeypatch, os_client_mock, app_config):
     os_client_mock.indices.exists.return_value = False
     os_client_mock.indices.get.side_effect = Exception("missing index")
     scan_mock = mock.Mock()
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.scan", scan_mock)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_scan", scan_mock)
 
     client = OsClient(app_config, os_client=os_client_mock)
     updates = [
@@ -142,7 +141,7 @@ def test_bulk_update_issue_history_not_creates_index_and_return_error(monkeypatc
         )
     ]
 
-    response = client.bulk_update_issue_history(PROJECT_ID, updates)
+    response = await client.bulk_update_issue_history(PROJECT_ID, updates)
 
     os_client_mock.indices.create.assert_not_called()
     scan_mock.assert_not_called()
@@ -151,13 +150,13 @@ def test_bulk_update_issue_history_not_creates_index_and_return_error(monkeypatc
     assert not response.items
 
 
-def test_bulk_update_issue_history_success(monkeypatch, os_client_mock, app_config):
+async def test_bulk_update_issue_history_success(monkeypatch, os_client_mock, app_config):
     os_client_mock.indices.get.return_value = {}
 
     captured: dict[str, Any] = {}
 
     # noinspection PyUnusedLocal
-    def fake_bulk(
+    async def fake_bulk(
         os_client: Any, request: list, chunk_size: int, request_timeout: int, refresh: bool, raise_on_error: bool
     ):
         captured["client"] = os_client
@@ -166,7 +165,7 @@ def test_bulk_update_issue_history_success(monkeypatch, os_client_mock, app_conf
         captured["refresh"] = refresh
         return len(request), []
 
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", fake_bulk)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_bulk", fake_bulk)
     monkeypatch.setattr("app.db.os_client.file_utils.read_resource_file", lambda *args, **kwargs: {})
 
     client = OsClient(app_config, os_client=os_client_mock)
@@ -180,7 +179,7 @@ def test_bulk_update_issue_history_success(monkeypatch, os_client_mock, app_conf
         )
     ]
 
-    response = client.bulk_update_issue_history(PROJECT_ID, updates)
+    response = await client.bulk_update_issue_history(PROJECT_ID, updates)
 
     os_client_mock.indices.create.assert_not_called()
     assert response.errors is False
@@ -196,7 +195,7 @@ def test_bulk_update_issue_history_success(monkeypatch, os_client_mock, app_conf
     assert body["script"]["params"]["entry"]["issue_comment"] == "comment"
 
 
-def test_bulk_update_issue_history_reports_missing_documents(monkeypatch, os_client_mock, app_config):
+async def test_bulk_update_issue_history_reports_missing_documents(monkeypatch, os_client_mock, app_config):
     os_client_mock.indices.get.return_value = {}
     missing_error = {
         "update": {
@@ -206,8 +205,8 @@ def test_bulk_update_issue_history_reports_missing_documents(monkeypatch, os_cli
             "error": {"type": "document_missing_exception", "reason": "[ti-2]: document missing"},
         }
     }
-    bulk_mock = mock.Mock(return_value=(1, [missing_error]))
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", bulk_mock)
+    bulk_mock = mock.AsyncMock(return_value=(1, [missing_error]))
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_bulk", bulk_mock)
 
     client = OsClient(app_config, os_client=os_client_mock)
     updates = [
@@ -215,7 +214,7 @@ def test_bulk_update_issue_history_reports_missing_documents(monkeypatch, os_cli
         for item_id in ["ti-1", "ti-2"]
     ]
 
-    response = client.bulk_update_issue_history(PROJECT_ID, updates)
+    response = await client.bulk_update_issue_history(PROJECT_ID, updates)
 
     bulk_mock.assert_called_once()
     assert bulk_mock.call_args.kwargs["raise_on_error"] is False
@@ -224,35 +223,35 @@ def test_bulk_update_issue_history_reports_missing_documents(monkeypatch, os_cli
     assert response.failed_ids == ["ti-2"]
 
 
-def test_search_returns_empty_when_index_missing(os_client_mock, app_config):
+async def test_search_returns_empty_when_index_missing(os_client_mock, app_config):
     os_client_mock.indices.get.side_effect = Exception("missing index")
     client = OsClient(app_config, os_client=os_client_mock)
 
-    results = list(client.search(PROJECT_ID, {"query": {"match_all": {}}}))
+    results = await collect(client.search(PROJECT_ID, {"query": {"match_all": {}}}))
 
     assert results == []
     os_client_mock.search.assert_not_called()
 
 
-def test_msearch_grouped_returns_empty_when_index_missing(monkeypatch, os_client_mock, app_config):
+async def test_msearch_grouped_returns_empty_when_index_missing(monkeypatch, os_client_mock, app_config):
     os_client_mock.indices.get.side_effect = Exception("missing index")
     scan_mock = mock.Mock()
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.scan", scan_mock)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_scan", scan_mock)
     client = OsClient(app_config, os_client=os_client_mock)
 
-    results = list(client.msearch_grouped(PROJECT_ID, [{"query": {"match_all": {}}}]))
+    results = await collect(client.msearch_grouped(PROJECT_ID, [{"query": {"match_all": {}}}]))
 
     assert results == []
     os_client_mock.msearch.assert_not_called()
     scan_mock.assert_not_called()
 
 
-def test_delete_test_items_builds_terms_query(os_client_mock, app_config):
+async def test_delete_test_items_builds_terms_query(os_client_mock, app_config):
     os_client_mock.indices.get.return_value = {}
     os_client_mock.delete_by_query.return_value = {"deleted": 2}
     client = OsClient(app_config, os_client=os_client_mock)
 
-    deleted = client.delete_test_items(PROJECT_ID, ["t1", "t2"])
+    deleted = await client.delete_test_items(PROJECT_ID, ["t1", "t2"])
 
     os_client_mock.delete_by_query.assert_called_once_with(
         index=get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix),
@@ -263,12 +262,12 @@ def test_delete_test_items_builds_terms_query(os_client_mock, app_config):
     assert deleted == 2
 
 
-def test_delete_by_launch_start_time_range_builds_range_query(os_client_mock, app_config):
+async def test_delete_by_launch_start_time_range_builds_range_query(os_client_mock, app_config):
     os_client_mock.indices.get.return_value = {}
     os_client_mock.delete_by_query.return_value = {"deleted": 3}
     client = OsClient(app_config, os_client=os_client_mock)
 
-    deleted = client.delete_by_launch_start_time_range(PROJECT_ID, "2025-01-01", "2025-01-02")
+    deleted = await client.delete_by_launch_start_time_range(PROJECT_ID, "2025-01-01", "2025-01-02")
 
     os_client_mock.delete_by_query.assert_called_once_with(
         index=get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix),
@@ -279,7 +278,7 @@ def test_delete_by_launch_start_time_range_builds_range_query(os_client_mock, ap
     assert deleted == 3
 
 
-def test_delete_test_items_retries_on_version_conflicts(os_client_mock, app_config):
+async def test_delete_test_items_retries_on_version_conflicts(os_client_mock, app_config):
     os_client_mock.indices.get.return_value = {}
     os_client_mock.delete_by_query.side_effect = [
         {"deleted": 1, "version_conflicts": 1},
@@ -287,7 +286,7 @@ def test_delete_test_items_retries_on_version_conflicts(os_client_mock, app_conf
     ]
     client = OsClient(app_config, os_client=os_client_mock)
 
-    deleted = client.delete_test_items(PROJECT_ID, ["t1", "t2"])
+    deleted = await client.delete_test_items(PROJECT_ID, ["t1", "t2"])
 
     expected_call = mock.call(
         index=get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix),
@@ -299,12 +298,12 @@ def test_delete_test_items_retries_on_version_conflicts(os_client_mock, app_conf
     assert deleted == 2
 
 
-def test_delete_by_launch_ids_builds_terms_query(os_client_mock, app_config):
+async def test_delete_by_launch_ids_builds_terms_query(os_client_mock, app_config):
     os_client_mock.indices.get.return_value = {}
     os_client_mock.delete_by_query.return_value = {"deleted": 2}
     client = OsClient(app_config, os_client=os_client_mock)
 
-    deleted = client.delete_by_launch_ids(PROJECT_ID, ["l1", "l2"])
+    deleted = await client.delete_by_launch_ids(PROJECT_ID, ["l1", "l2"])
 
     os_client_mock.delete_by_query.assert_called_once_with(
         index=get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix),
@@ -315,11 +314,11 @@ def test_delete_by_launch_ids_builds_terms_query(os_client_mock, app_config):
     assert deleted == 2
 
 
-def test_search_without_scroll_calls_scan(monkeypatch, os_client_mock, app_config, test_item):
+async def test_search_without_scroll_calls_scan(monkeypatch, os_client_mock, app_config, test_item):
     os_client_mock.indices.get.return_value = {}
     captured: dict[str, object] = {}
 
-    def fake_scan(self, query, index):
+    async def fake_scan(self, query, index):
         captured["client"] = self
         captured["query"] = query
         captured["index"] = index
@@ -330,11 +329,11 @@ def test_search_without_scroll_calls_scan(monkeypatch, os_client_mock, app_confi
             "_source": test_item.to_index_dict(),
         }
 
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.scan", fake_scan)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_scan", fake_scan)
     client = OsClient(app_config, os_client=os_client_mock)
     request = {"query": {"match": {"test_item_id": test_item.test_item_id}}}
 
-    results = list(client.search(PROJECT_ID, request))
+    results = await collect(client.search(PROJECT_ID, request))
 
     assert len(results) == 1
     assert results[0].source.test_item_id == test_item.test_item_id
@@ -343,11 +342,11 @@ def test_search_without_scroll_calls_scan(monkeypatch, os_client_mock, app_confi
     assert captured["query"] == request
 
 
-def test_search_calls_scan_when_size_provided(monkeypatch, os_client_mock, app_config, test_item):
+async def test_search_calls_scan_when_size_provided(monkeypatch, os_client_mock, app_config, test_item):
     os_client_mock.indices.get.return_value = {}
     captured: dict[str, object] = {}
 
-    def fake_scan(self, query, index, size):
+    async def fake_scan(self, query, index, size):
         captured["client"] = self
         captured["query"] = query
         captured["index"] = index
@@ -359,11 +358,11 @@ def test_search_calls_scan_when_size_provided(monkeypatch, os_client_mock, app_c
             "_source": test_item.to_index_dict(),
         }
 
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.scan", fake_scan)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_scan", fake_scan)
 
     client = OsClient(app_config, os_client=os_client_mock)
     request = {"query": {"match": {"test_item_id": test_item.test_item_id}}}
-    results = list(client.search(PROJECT_ID, request, size=100))
+    results = await collect(client.search(PROJECT_ID, request, size=100))
 
     assert len(results) == 1
     assert results[0].source.test_item_id == test_item.test_item_id
@@ -382,16 +381,16 @@ def _hit(index_name, test_item):
     }
 
 
-def test_msearch_grouped_calls_opensearch_msearch(monkeypatch, os_client_mock, app_config, test_item):
+async def test_msearch_grouped_calls_opensearch_msearch(monkeypatch, os_client_mock, app_config, test_item):
     os_client_mock.indices.get.return_value = {}
     scan_mock = mock.Mock()
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.scan", scan_mock)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_scan", scan_mock)
     client = OsClient(app_config, os_client=os_client_mock)
     index_name = get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix)
     queries = [{"query": {"match": {"test_item_id": test_item.test_item_id}}}]
     os_client_mock.msearch.return_value = {"responses": [{"hits": {"hits": [_hit(index_name, test_item)]}}]}
 
-    results = list(client.msearch_grouped(PROJECT_ID, queries))
+    results = await collect(client.msearch_grouped(PROJECT_ID, queries))
 
     assert len(results) == 1
     assert len(results[0]) == 1
@@ -400,7 +399,7 @@ def test_msearch_grouped_calls_opensearch_msearch(monkeypatch, os_client_mock, a
     scan_mock.assert_not_called()
 
 
-def test_msearch_grouped_keeps_alignment_when_one_query_fails(os_client_mock, app_config, test_item):
+async def test_msearch_grouped_keeps_alignment_when_one_query_fails(os_client_mock, app_config, test_item):
     """A query that fails mid-batch must cost its own group only, not the ones after it."""
     os_client_mock.indices.get.return_value = {}
     client = OsClient(app_config, os_client=os_client_mock)
@@ -413,7 +412,7 @@ def test_msearch_grouped_keeps_alignment_when_one_query_fails(os_client_mock, ap
         ]
     }
 
-    results = list(client.msearch_grouped(PROJECT_ID, [{}, {}, {}]))
+    results = await collect(client.msearch_grouped(PROJECT_ID, [{}, {}, {}]))
 
     assert len(results) == 3, "a failed query must still occupy its position"
     assert len(results[0]) == 1
@@ -421,7 +420,7 @@ def test_msearch_grouped_keeps_alignment_when_one_query_fails(os_client_mock, ap
     assert len(results[2]) == 1
 
 
-def test_msearch_grouped_keeps_alignment_when_a_hit_is_malformed(os_client_mock, app_config, test_item):
+async def test_msearch_grouped_keeps_alignment_when_a_hit_is_malformed(os_client_mock, app_config, test_item):
     """An unreadable response must not abort the responses that follow it."""
     os_client_mock.indices.get.return_value = {}
     client = OsClient(app_config, os_client=os_client_mock)
@@ -433,7 +432,7 @@ def test_msearch_grouped_keeps_alignment_when_a_hit_is_malformed(os_client_mock,
         ]
     }
 
-    results = list(client.msearch_grouped(PROJECT_ID, [{}, {}]))
+    results = await collect(client.msearch_grouped(PROJECT_ID, [{}, {}]))
 
     assert len(results) == 2
     assert results[0] == []
@@ -441,12 +440,12 @@ def test_msearch_grouped_keeps_alignment_when_a_hit_is_malformed(os_client_mock,
     assert results[1][0].source.test_item_id == test_item.test_item_id
 
 
-def test_msearch_grouped_returns_nothing_when_the_request_fails(os_client_mock, app_config):
+async def test_msearch_grouped_returns_nothing_when_the_request_fails(os_client_mock, app_config):
     os_client_mock.indices.get.return_value = {}
     os_client_mock.msearch.side_effect = Exception("transport blew up")
     client = OsClient(app_config, os_client=os_client_mock)
 
-    assert list(client.msearch_grouped(PROJECT_ID, [{}, {}])) == []
+    assert await collect(client.msearch_grouped(PROJECT_ID, [{}, {}])) == []
 
 
 def _respond_per_query(test_item: TestItemIndexData):
@@ -465,14 +464,14 @@ def _respond_per_query(test_item: TestItemIndexData):
     return respond
 
 
-def test_msearch_batched_splits_queries_into_batches(os_client_mock, app_config, test_item):
+async def test_msearch_batched_splits_queries_into_batches(os_client_mock, app_config, test_item):
     os_client_mock.indices.get.return_value = {}
     os_client_mock.msearch.side_effect = _respond_per_query(test_item)
     client = OsClient(app_config, os_client=os_client_mock)
     index_name = get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix)
     queries = [{"test_item_id": str(i)} for i in range(5)]
 
-    results = list(client.msearch_batched(PROJECT_ID, queries, 2))
+    results = await collect(client.msearch_batched(PROJECT_ID, queries, 2))
 
     assert [[hit.source.test_item_id for hit in group] for group in results] == [["0"], ["1"], ["2"], ["3"], ["4"]]
     assert os_client_mock.msearch.call_count == 3
@@ -486,17 +485,17 @@ def test_msearch_batched_splits_queries_into_batches(os_client_mock, app_config,
     os_client_mock.scroll.assert_not_called()
 
 
-def test_msearch_batched_yields_empty_group_per_query_when_index_missing(os_client_mock, app_config):
+async def test_msearch_batched_yields_empty_group_per_query_when_index_missing(os_client_mock, app_config):
     os_client_mock.indices.get.side_effect = Exception("missing index")
     client = OsClient(app_config, os_client=os_client_mock)
 
-    results = list(client.msearch_batched(PROJECT_ID, [{"test_item_id": "0"}, {"test_item_id": "1"}], 20))
+    results = await collect(client.msearch_batched(PROJECT_ID, [{"test_item_id": "0"}, {"test_item_id": "1"}], 20))
 
     assert results == [[], []]
     os_client_mock.msearch.assert_not_called()
 
 
-def test_msearch_batched_keeps_alignment_when_a_batch_fails(os_client_mock, app_config, test_item):
+async def test_msearch_batched_keeps_alignment_when_a_batch_fails(os_client_mock, app_config, test_item):
     """A failed batch must cost its own queries only, not the batches after it."""
     os_client_mock.indices.get.return_value = {}
     os_client_mock.msearch.side_effect = [
@@ -505,7 +504,7 @@ def test_msearch_batched_keeps_alignment_when_a_batch_fails(os_client_mock, app_
     ]
     client = OsClient(app_config, os_client=os_client_mock)
 
-    results = list(client.msearch_batched(PROJECT_ID, [{"test_item_id": str(i)} for i in range(3)], 2))
+    results = await collect(client.msearch_batched(PROJECT_ID, [{"test_item_id": str(i)} for i in range(3)], 2))
 
     assert len(results) == 3, "every query must occupy its position"
     assert results[0] == []
@@ -514,7 +513,7 @@ def test_msearch_batched_keeps_alignment_when_a_batch_fails(os_client_mock, app_
     assert os_client_mock.msearch.call_count == 2
 
 
-def test_msearch_batched_builds_hits_of_given_type(os_client_mock, app_config):
+async def test_msearch_batched_builds_hits_of_given_type(os_client_mock, app_config):
     os_client_mock.indices.get.return_value = {}
     merged_log = {"log_ids": ["10", "11"], "log_level": 40000}
     os_client_mock.msearch.return_value = {
@@ -535,7 +534,7 @@ def test_msearch_batched_builds_hits_of_given_type(os_client_mock, app_config):
     }
     client = OsClient(app_config, os_client=os_client_mock)
 
-    results = list(client.msearch_batched(PROJECT_ID, [{}], 20, Hit[TestItemIndexData, MergedLogData]))
+    results = await collect(client.msearch_batched(PROJECT_ID, [{}], 20, Hit[TestItemIndexData, MergedLogData]))
 
     assert len(results) == 1
     assert len(results[0]) == 1
@@ -543,18 +542,18 @@ def test_msearch_batched_builds_hits_of_given_type(os_client_mock, app_config):
     assert found_logs == [MergedLogData(log_ids=["10", "11"], log_level=40000)]
 
 
-def test_msearch_batched_does_nothing_without_queries(os_client_mock, app_config):
+async def test_msearch_batched_does_nothing_without_queries(os_client_mock, app_config):
     client = OsClient(app_config, os_client=os_client_mock)
 
-    assert list(client.msearch_batched(PROJECT_ID, [], 20)) == []
+    assert await collect(client.msearch_batched(PROJECT_ID, [], 20)) == []
     os_client_mock.msearch.assert_not_called()
 
 
-def test_delete_index_calls_opensearch_delete(os_client_mock, app_config):
+async def test_delete_index_calls_opensearch_delete(os_client_mock, app_config):
     os_client_mock.indices.get.side_effect = lambda idx: None if idx.endswith("_suggest") else {}
     client = OsClient(app_config, os_client=os_client_mock)
 
-    result = client.delete_index(PROJECT_ID)
+    result = await client.delete_index(PROJECT_ID)
 
     os_client_mock.indices.delete.assert_called_once_with(
         index=get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix)
@@ -562,11 +561,11 @@ def test_delete_index_calls_opensearch_delete(os_client_mock, app_config):
     assert result is True
 
 
-def test_delete_index_returns_false_on_exception(os_client_mock, app_config):
+async def test_delete_index_returns_false_on_exception(os_client_mock, app_config):
     os_client_mock.indices.delete.side_effect = Exception("boom")
     client = OsClient(app_config, os_client=os_client_mock)
 
-    result = client.delete_index(PROJECT_ID)
+    result = await client.delete_index(PROJECT_ID)
 
     assert result is False
 
@@ -579,45 +578,45 @@ def test_delete_index_returns_false_on_exception(os_client_mock, app_config):
         ("red", False),
     ],
 )
-def test_is_healthy_uses_os_client(os_client_mock, app_config, cluster_status, expected):
+async def test_is_healthy_uses_os_client(os_client_mock, app_config, cluster_status, expected):
     os_client_mock.cluster.health.return_value = {"status": cluster_status}
     client = OsClient(app_config, os_client=os_client_mock)
 
-    assert client.is_healthy() is expected
+    assert await client.is_healthy() is expected
     os_client_mock.cluster.health.assert_called_once_with(params={"request_timeout": HEALTH_CHECK_TIMEOUT})
 
 
-def test_is_healthy_returns_false_on_os_client_error(os_client_mock, app_config):
+async def test_is_healthy_returns_false_on_os_client_error(os_client_mock, app_config):
     os_client_mock.cluster.health.side_effect = OsConnectionError("N/A", "certificate verify failed", Exception())
     client = OsClient(app_config, os_client=os_client_mock)
 
-    assert client.is_healthy() is False
+    assert await client.is_healthy() is False
     os_client_mock.cluster.health.assert_called_once()
 
 
-def test_is_healthy_returns_false_without_host(os_client_mock, app_config):
+async def test_is_healthy_returns_false_without_host(os_client_mock, app_config):
     app_config.esHost = ""
     client = OsClient(app_config, os_client=os_client_mock)
 
-    assert client.is_healthy() is False
+    assert await client.is_healthy() is False
 
 
-def test_delete_by_launch_ids_returns_zero_when_index_missing(os_client_mock, app_config):
+async def test_delete_by_launch_ids_returns_zero_when_index_missing(os_client_mock, app_config):
     os_client_mock.indices.get.side_effect = Exception("missing")
     client = OsClient(app_config, os_client=os_client_mock)
 
-    deleted = client.delete_by_launch_ids(PROJECT_ID, ["l1", "l2"])
+    deleted = await client.delete_by_launch_ids(PROJECT_ID, ["l1", "l2"])
 
     assert deleted == 0
     os_client_mock.delete_by_query.assert_not_called()
 
 
-def test_delete_logs_by_ids_removes_logs_with_one_update_by_query(os_client_mock, app_config):
+async def test_delete_logs_by_ids_removes_logs_with_one_update_by_query(os_client_mock, app_config):
     os_client_mock.indices.get.return_value = {}
     os_client_mock.update_by_query.return_value = {"updated": 1, "deleted": 2, "noops": 0}
     client = OsClient(app_config, os_client=os_client_mock)
 
-    changed = client.delete_logs_by_ids(PROJECT_ID, ["remove_me", 7, "remove_me"])
+    changed = await client.delete_logs_by_ids(PROJECT_ID, ["remove_me", 7, "remove_me"])
 
     assert changed == 3
     os_client_mock.search.assert_not_called()
@@ -632,12 +631,12 @@ def test_delete_logs_by_ids_removes_logs_with_one_update_by_query(os_client_mock
     assert body["script"]["params"] == {"log_ids": ["remove_me", "7"]}
 
 
-def test_delete_logs_by_ids_sends_log_ids_in_chunks(os_client_mock, app_config):
+async def test_delete_logs_by_ids_sends_log_ids_in_chunks(os_client_mock, app_config):
     os_client_mock.indices.get.return_value = {}
     os_client_mock.update_by_query.side_effect = [{"updated": 2}, {"deleted": 1}]
     client = OsClient(app_config.model_copy(update={"esChunkNumber": 2}), os_client=os_client_mock)
 
-    changed = client.delete_logs_by_ids(PROJECT_ID, ["1", "2", "3"])
+    changed = await client.delete_logs_by_ids(PROJECT_ID, ["1", "2", "3"])
 
     assert changed == 3
     assert os_client_mock.update_by_query.call_count == 2
@@ -647,12 +646,12 @@ def test_delete_logs_by_ids_sends_log_ids_in_chunks(os_client_mock, app_config):
     assert sent_ids == [["1", "2"], ["3"]]
 
 
-def test_delete_logs_by_ids_retries_on_version_conflicts(os_client_mock, app_config):
+async def test_delete_logs_by_ids_retries_on_version_conflicts(os_client_mock, app_config):
     os_client_mock.indices.get.return_value = {}
     os_client_mock.update_by_query.side_effect = [{"updated": 1, "version_conflicts": 1}, {"deleted": 1}]
     client = OsClient(app_config, os_client=os_client_mock)
 
-    changed = client.delete_logs_by_ids(PROJECT_ID, ["1", "2"])
+    changed = await client.delete_logs_by_ids(PROJECT_ID, ["1", "2"])
 
     assert changed == 2
     assert os_client_mock.update_by_query.call_count == 2
@@ -660,50 +659,50 @@ def test_delete_logs_by_ids_retries_on_version_conflicts(os_client_mock, app_con
     assert first_call.kwargs["body"] == second_call.kwargs["body"]
 
 
-def test_delete_logs_by_ids_skips_missing_index(os_client_mock, app_config):
+async def test_delete_logs_by_ids_skips_missing_index(os_client_mock, app_config):
     os_client_mock.indices.get.side_effect = Exception("missing")
     client = OsClient(app_config, os_client=os_client_mock)
 
-    changed = client.delete_logs_by_ids(PROJECT_ID, ["1"])
+    changed = await client.delete_logs_by_ids(PROJECT_ID, ["1"])
 
     assert changed == 0
     os_client_mock.update_by_query.assert_not_called()
 
 
-def test_delete_logs_by_ids_skips_empty_request(os_client_mock, app_config):
+async def test_delete_logs_by_ids_skips_empty_request(os_client_mock, app_config):
     client = OsClient(app_config, os_client=os_client_mock)
 
-    changed = client.delete_logs_by_ids(PROJECT_ID, [])
+    changed = await client.delete_logs_by_ids(PROJECT_ID, [])
 
     assert changed == 0
     os_client_mock.indices.get.assert_not_called()
     os_client_mock.update_by_query.assert_not_called()
 
 
-def test_delete_logs_by_ids_counts_nothing_when_the_request_fails(os_client_mock, app_config):
+async def test_delete_logs_by_ids_counts_nothing_when_the_request_fails(os_client_mock, app_config):
     os_client_mock.indices.get.return_value = {}
     os_client_mock.update_by_query.side_effect = [TransportError(500, "failure"), {"updated": 1}]
     client = OsClient(app_config.model_copy(update={"esChunkNumber": 1}), os_client=os_client_mock)
 
-    changed = client.delete_logs_by_ids(PROJECT_ID, ["1", "2"])
+    changed = await client.delete_logs_by_ids(PROJECT_ID, ["1", "2"])
 
     assert changed == 1, "the failed chunk should not stop the next one"
     assert os_client_mock.update_by_query.call_count == 2
 
 
-def test_bulk_update_cluster_info_updates_logs_and_merged_small_logs(monkeypatch, os_client_mock, app_config):
+async def test_bulk_update_cluster_info_updates_logs_and_merged_small_logs(monkeypatch, os_client_mock, app_config):
     os_client_mock.indices.get.return_value = {}
     captured: dict[str, Any] = {}
 
     # noinspection PyUnusedLocal
-    def fake_bulk(
+    async def fake_bulk(
         os_client: Any, request: list, chunk_size: int, request_timeout: int, refresh: bool, raise_on_error: bool
     ):
         captured["bodies"] = request
         captured["chunk_size"] = chunk_size
         return len(request), []
 
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", fake_bulk)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_bulk", fake_bulk)
 
     client = OsClient(app_config, os_client=os_client_mock)
     log_update = LogClusterData(
@@ -719,7 +718,9 @@ def test_bulk_update_cluster_info_updates_logs_and_merged_small_logs(monkeypatch
     )
     merged_update = MergedLogsClusterData(test_item_id="ti-1", merged_small_logs=[merged_log])
 
-    response = client.bulk_update_cluster_info(PROJECT_ID, [log_update], merged_updates=[merged_update], chunk_size=7)
+    response = await client.bulk_update_cluster_info(
+        PROJECT_ID, [log_update], merged_updates=[merged_update], chunk_size=7
+    )
 
     assert response.errors is False
     assert captured["chunk_size"] == 7
@@ -735,24 +736,26 @@ def test_bulk_update_cluster_info_updates_logs_and_merged_small_logs(monkeypatch
     assert bodies[1]["script"]["params"]["merged_small_logs"] == [merged_log.model_dump()]
 
 
-def test_bulk_update_cluster_info_skips_empty_updates(monkeypatch, os_client_mock, app_config):
-    bulk_mock = mock.Mock()
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", bulk_mock)
+async def test_bulk_update_cluster_info_skips_empty_updates(monkeypatch, os_client_mock, app_config):
+    bulk_mock = mock.AsyncMock()
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_bulk", bulk_mock)
 
     client = OsClient(app_config, os_client=os_client_mock)
-    response = client.bulk_update_cluster_info(PROJECT_ID, [], merged_updates=[])
+    response = await client.bulk_update_cluster_info(PROJECT_ID, [], merged_updates=[])
 
     assert response.errors is False
     bulk_mock.assert_not_called()
     os_client_mock.indices.get.assert_not_called()
 
 
-def test_delete_by_log_time_range_deletes_empty_items(monkeypatch, os_client_mock, app_config):
+async def test_delete_by_log_time_range_deletes_empty_items(monkeypatch, os_client_mock, app_config):
     os_client_mock.indices.get.return_value = {}
     captured: dict[str, Any] = {}
 
     # noinspection PyUnusedLocal
-    def fake_bulk(client: Any, bodies, chunk_size: int, request_timeout: int, refresh: bool, raise_on_error: bool):
+    async def fake_bulk(
+        client: Any, bodies, chunk_size: int, request_timeout: int, refresh: bool, raise_on_error: bool
+    ):
         captured["client"] = client
         captured["bodies"] = bodies
         captured["chunk_size"] = chunk_size
@@ -806,14 +809,14 @@ def test_delete_by_log_time_range_deletes_empty_items(monkeypatch, os_client_moc
     )
 
     # noinspection PyUnusedLocal
-    def fake_scan(client, query, index, **kwargs):
-        return iter([{"_index": index, "_id": test_item.test_item_id, "_source": test_item.to_index_dict()}])
+    async def fake_scan(client, query, index, **kwargs):
+        yield {"_index": index, "_id": test_item.test_item_id, "_source": test_item.to_index_dict()}
 
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.scan", fake_scan)
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", fake_bulk)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_scan", fake_scan)
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_bulk", fake_bulk)
 
     os_client = OsClient(app_config, os_client=os_client_mock)
-    removed = os_client.delete_by_log_time_range(PROJECT_ID, "2025-03-01", "2025-03-03")
+    removed = await os_client.delete_by_log_time_range(PROJECT_ID, "2025-03-01", "2025-03-03")
 
     assert removed == 2
     captured_bodies = captured["bodies"]
@@ -833,7 +836,7 @@ def test_create_os_client_passes_tls_settings(monkeypatch, app_config):
     app_config.esPassword = "secret"
     app_config.turnOffSslVerification = False
     opensearch_mock = mock.Mock()
-    monkeypatch.setattr("app.db.os_client.OpenSearch", opensearch_mock)
+    monkeypatch.setattr("app.db.os_client.AsyncOpenSearch", opensearch_mock)
 
     OsClient(app_config)
 
@@ -848,15 +851,49 @@ def test_create_os_client_passes_tls_settings(monkeypatch, app_config):
     assert kwargs["client_key"] == "/certs/client.key"
     assert kwargs["http_auth"] == ("admin", "secret")
     assert "connection_class" not in kwargs
+    assert kwargs["max_retries"] == 5
+    assert kwargs["retry_on_timeout"] is True
+    assert kwargs["timeout"] == 30
 
 
-def test_bulk_index_resets_read_only_settings_with_os_client(monkeypatch, os_client_mock, app_config, test_item):
+def test_create_os_client_turns_off_ssl_verification_and_skips_empty_paths(monkeypatch, app_config):
+    app_config.esUseSsl = True
+    app_config.esVerifyCerts = True
+    app_config.esSslShowWarn = True
+    app_config.esCAcert = ""
+    app_config.esClientCert = ""
+    app_config.esClientKey = ""
+    app_config.turnOffSslVerification = True
+    opensearch_mock = mock.Mock()
+    monkeypatch.setattr("app.db.os_client.AsyncOpenSearch", opensearch_mock)
+
+    OsClient(app_config, max_retries=0)
+
+    opensearch_mock.assert_called_once()
+    _, kwargs = opensearch_mock.call_args
+    assert kwargs["verify_certs"] is False
+    assert kwargs["ssl_show_warn"] is False
+    assert kwargs["max_retries"] == 0
+    assert "ca_certs" not in kwargs
+    assert "client_cert" not in kwargs
+    assert "client_key" not in kwargs
+
+
+async def test_aclose_closes_the_http_session(os_client_mock, app_config):
+    client = OsClient(app_config, os_client=os_client_mock)
+
+    await client.aclose()
+
+    os_client_mock.close.assert_awaited_once_with()
+
+
+async def test_bulk_index_resets_read_only_settings_with_os_client(monkeypatch, os_client_mock, app_config, test_item):
     os_client_mock.indices.get.return_value = {"index": {}}
-    bulk_mock = mock.Mock(side_effect=[TransportError(403, "cluster_block_exception"), (1, [])])
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", bulk_mock)
+    bulk_mock = mock.AsyncMock(side_effect=[TransportError(403, "cluster_block_exception"), (1, [])])
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_bulk", bulk_mock)
 
     client = OsClient(app_config, os_client=os_client_mock)
-    response = client.bulk_index(PROJECT_ID, [test_item])
+    response = await client.bulk_index(PROJECT_ID, [test_item])
 
     assert bulk_mock.call_count == 2
     os_client_mock.indices.put_settings.assert_called_once_with(
@@ -866,16 +903,16 @@ def test_bulk_index_resets_read_only_settings_with_os_client(monkeypatch, os_cli
     assert response.errors is False
 
 
-def test_bulk_index_retries_when_read_only_reset_fails(monkeypatch, os_client_mock, app_config, test_item):
+async def test_bulk_index_retries_when_read_only_reset_fails(monkeypatch, os_client_mock, app_config, test_item):
     os_client_mock.indices.get.return_value = {"index": {}}
     os_client_mock.indices.put_settings.side_effect = OsConnectionError(
         "N/A", "certificate verify failed", Exception()
     )
-    bulk_mock = mock.Mock(side_effect=[TransportError(403, "cluster_block_exception"), (1, [])])
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", bulk_mock)
+    bulk_mock = mock.AsyncMock(side_effect=[TransportError(403, "cluster_block_exception"), (1, [])])
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_bulk", bulk_mock)
 
     client = OsClient(app_config, os_client=os_client_mock)
-    response = client.bulk_index(PROJECT_ID, [test_item])
+    response = await client.bulk_index(PROJECT_ID, [test_item])
 
     os_client_mock.indices.put_settings.assert_called_once()
     assert bulk_mock.call_count == 2
@@ -890,15 +927,15 @@ def _current_mapping_properties() -> dict[str, Any]:
     return file_utils.read_resource_file(TEST_ITEM_INDEX_MAPPINGS_FILE, to_json=True)["properties"]
 
 
-def test_existing_index_gets_missing_mapping_fields_once(os_client_mock, app_config):
+async def test_existing_index_gets_missing_mapping_fields_once(os_client_mock, app_config):
     index_name = get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix)
     old_properties = {name: value for name, value in _current_mapping_properties().items() if name != "error_hash"}
     os_client_mock.indices.get.return_value = _index_metadata(index_name, old_properties)
     os_client_mock.msearch.return_value = {"responses": []}
     client = OsClient(app_config, os_client=os_client_mock)
 
-    list(client.msearch_grouped(PROJECT_ID, [{}, {"query": {"match_all": {}}}]))
-    list(client.msearch_grouped(PROJECT_ID, [{}, {"query": {"match_all": {}}}]))
+    await collect(client.msearch_grouped(PROJECT_ID, [{}, {"query": {"match_all": {}}}]))
+    await collect(client.msearch_grouped(PROJECT_ID, [{}, {"query": {"match_all": {}}}]))
 
     os_client_mock.indices.get.assert_called_once()
     os_client_mock.indices.put_mapping.assert_called_once_with(
@@ -907,50 +944,50 @@ def test_existing_index_gets_missing_mapping_fields_once(os_client_mock, app_con
     assert os_client_mock.msearch.call_count == 2
 
 
-def test_index_with_current_mappings_is_not_updated(os_client_mock, app_config):
+async def test_index_with_current_mappings_is_not_updated(os_client_mock, app_config):
     index_name = get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix)
     os_client_mock.indices.get.return_value = _index_metadata(index_name, _current_mapping_properties())
     os_client_mock.msearch.return_value = {"responses": []}
     client = OsClient(app_config, os_client=os_client_mock)
 
-    list(client.msearch_grouped(PROJECT_ID, [{}, {"query": {"match_all": {}}}]))
+    await collect(client.msearch_grouped(PROJECT_ID, [{}, {"query": {"match_all": {}}}]))
 
     os_client_mock.indices.put_mapping.assert_not_called()
     os_client_mock.msearch.assert_called_once()
 
 
-def test_index_metadata_without_the_index_skips_mapping_update(os_client_mock, app_config):
+async def test_index_metadata_without_the_index_skips_mapping_update(os_client_mock, app_config):
     os_client_mock.indices.get.return_value = {"some_alias_target": {"mappings": {"properties": {}}}}
     os_client_mock.msearch.return_value = {"responses": []}
     client = OsClient(app_config, os_client=os_client_mock)
 
-    list(client.msearch_grouped(PROJECT_ID, [{}, {"query": {"match_all": {}}}]))
+    await collect(client.msearch_grouped(PROJECT_ID, [{}, {"query": {"match_all": {}}}]))
 
     os_client_mock.indices.put_mapping.assert_not_called()
     os_client_mock.msearch.assert_called_once()
 
 
-def test_failed_mapping_update_does_not_block_requests(os_client_mock, app_config):
+async def test_failed_mapping_update_does_not_block_requests(os_client_mock, app_config):
     index_name = get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix)
     os_client_mock.indices.get.return_value = _index_metadata(index_name, {})
     os_client_mock.indices.put_mapping.side_effect = TransportError(400, "illegal_argument_exception")
     os_client_mock.msearch.return_value = {"responses": []}
     client = OsClient(app_config, os_client=os_client_mock)
 
-    list(client.msearch_grouped(PROJECT_ID, [{}, {"query": {"match_all": {}}}]))
-    list(client.msearch_grouped(PROJECT_ID, [{}, {"query": {"match_all": {}}}]))
+    await collect(client.msearch_grouped(PROJECT_ID, [{}, {"query": {"match_all": {}}}]))
+    await collect(client.msearch_grouped(PROJECT_ID, [{}, {"query": {"match_all": {}}}]))
 
     os_client_mock.indices.put_mapping.assert_called_once()
     assert os_client_mock.msearch.call_count == 2
 
 
-def test_new_index_is_created_with_error_hash_mapping(monkeypatch, os_client_mock, app_config, test_item):
+async def test_new_index_is_created_with_error_hash_mapping(monkeypatch, os_client_mock, app_config, test_item):
     os_client_mock.indices.get.side_effect = Exception("missing index")
     os_client_mock.indices.create.return_value = {"acknowledged": True}
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", mock.Mock(return_value=(1, [])))
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_bulk", mock.AsyncMock(return_value=(1, [])))
     client = OsClient(app_config, os_client=os_client_mock)
 
-    client.bulk_index(PROJECT_ID, [test_item])
+    await client.bulk_index(PROJECT_ID, [test_item])
 
     os_client_mock.indices.create.assert_called_once()
     body = os_client_mock.indices.create.call_args.kwargs["body"]
@@ -958,19 +995,21 @@ def test_new_index_is_created_with_error_hash_mapping(monkeypatch, os_client_moc
     os_client_mock.indices.put_mapping.assert_not_called()
 
 
-def test_bulk_index_recreates_index_deleted_by_another_process(monkeypatch, os_client_mock, app_config, test_item):
+async def test_bulk_index_recreates_index_deleted_by_another_process(
+    monkeypatch, os_client_mock, app_config, test_item
+):
     index_name = get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix)
     os_client_mock.indices.get.return_value = _index_metadata(index_name, _current_mapping_properties())
     os_client_mock.indices.create.return_value = {"acknowledged": True}
-    bulk_mock = mock.Mock(return_value=(1, []))
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", bulk_mock)
+    bulk_mock = mock.AsyncMock(return_value=(1, []))
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_bulk", bulk_mock)
     client = OsClient(app_config, os_client=os_client_mock)
-    client.bulk_index(PROJECT_ID, [test_item])  # The index exists and is cached
+    await client.bulk_index(PROJECT_ID, [test_item])  # The index exists and is cached
     os_client_mock.indices.create.assert_not_called()
 
     # Another worker process deletes the index, this client still has it cached
     os_client_mock.indices.exists.return_value = False
-    response = client.bulk_index(PROJECT_ID, [test_item])
+    response = await client.bulk_index(PROJECT_ID, [test_item])
 
     # Without the creation OpenSearch would create the index itself, with dynamic mappings
     os_client_mock.indices.create.assert_called_once()
@@ -979,24 +1018,28 @@ def test_bulk_index_recreates_index_deleted_by_another_process(monkeypatch, os_c
     assert response.errors is False
 
 
-def _cached_index_deleted_by_another_process(os_client_mock: mock.Mock, client: OsClient, index_name: str) -> None:
+async def _cached_index_deleted_by_another_process(
+    os_client_mock: mock.Mock, client: OsClient, index_name: str
+) -> None:
     os_client_mock.indices.get.return_value = _index_metadata(index_name, _current_mapping_properties())
     os_client_mock.msearch.return_value = {"responses": []}
-    list(client.msearch_grouped(PROJECT_ID, [{}, {"query": {"match_all": {}}}]))  # A read caches the index
+    await collect(client.msearch_grouped(PROJECT_ID, [{}, {"query": {"match_all": {}}}]))  # A read caches the index
     os_client_mock.indices.exists.return_value = False
 
 
-def test_bulk_update_issue_history_skips_index_deleted_by_another_process(monkeypatch, os_client_mock, app_config):
-    bulk_mock = mock.Mock(return_value=(1, []))
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", bulk_mock)
+async def test_bulk_update_issue_history_skips_index_deleted_by_another_process(
+    monkeypatch, os_client_mock, app_config
+):
+    bulk_mock = mock.AsyncMock(return_value=(1, []))
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_bulk", bulk_mock)
     client = OsClient(app_config, os_client=os_client_mock)
     index_name = get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix)
-    _cached_index_deleted_by_another_process(os_client_mock, client, index_name)
+    await _cached_index_deleted_by_another_process(os_client_mock, client, index_name)
     update = TestItemHistoryData(
         test_item_id="ti-1", is_auto_analyzed=True, issue_type="pb001", timestamp="2025-01-02T00:00:00Z"
     )
 
-    response = client.bulk_update_issue_history(PROJECT_ID, [update])
+    response = await client.bulk_update_issue_history(PROJECT_ID, [update])
 
     # A bulk update to a missing index would make OpenSearch create it with dynamic mappings
     bulk_mock.assert_not_called()
@@ -1004,17 +1047,19 @@ def test_bulk_update_issue_history_skips_index_deleted_by_another_process(monkey
     assert response.errors is True
 
 
-def test_bulk_update_cluster_info_skips_index_deleted_by_another_process(monkeypatch, os_client_mock, app_config):
-    bulk_mock = mock.Mock(return_value=(1, []))
-    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.bulk", bulk_mock)
+async def test_bulk_update_cluster_info_skips_index_deleted_by_another_process(
+    monkeypatch, os_client_mock, app_config
+):
+    bulk_mock = mock.AsyncMock(return_value=(1, []))
+    monkeypatch.setattr("app.db.os_client.opensearchpy.helpers.async_bulk", bulk_mock)
     client = OsClient(app_config, os_client=os_client_mock)
     index_name = get_test_item_index_name(PROJECT_ID, app_config.esProjectIndexPrefix)
-    _cached_index_deleted_by_another_process(os_client_mock, client, index_name)
+    await _cached_index_deleted_by_another_process(os_client_mock, client, index_name)
     log_update = LogClusterData(
         log_id="1", test_item_id="ti-1", cluster_id="123", cluster_message="message", cluster_with_numbers=False
     )
 
-    response = client.bulk_update_cluster_info(PROJECT_ID, [log_update])
+    response = await client.bulk_update_cluster_info(PROJECT_ID, [log_update])
 
     bulk_mock.assert_not_called()
     os_client_mock.indices.create.assert_not_called()

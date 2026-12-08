@@ -74,9 +74,9 @@ class SearchService:
         :param search_req: The search request
         :return: The reply with the found logs
         """
-        return [Reply(to_json_list(self._search_logs(search_req)))]
+        return [Reply(to_json_list(await self._search_logs(search_req)))]
 
-    def _search_logs(self, search_req: SearchLogs) -> list[SearchLogInfo]:
+    async def _search_logs(self, search_req: SearchLogs) -> list[SearchLogInfo]:
         """Get all logs similar to given logs"""
         LOGGER.info(f"Started searching for test item with id: {search_req.itemId}")
         LOGGER.debug(f"Started searching by request: {search_req.model_dump_json()}")
@@ -85,7 +85,7 @@ class SearchService:
         if not log_messages:
             return []
 
-        search_results = self.db_access.search_for_similar_logs(search_req, log_messages)
+        search_results = await self.db_access.search_for_similar_logs(search_req, log_messages)
         if not search_results:
             return []
 

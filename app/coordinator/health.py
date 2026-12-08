@@ -42,24 +42,35 @@ class DbHealth:
 
     name: str
     key: str
-    _check: Callable[[], bool]
+    _check: Callable[[], Awaitable[bool]]
+    _close: Optional[Callable[[], Awaitable[None]]]
     _interval: float
     _healthy: Optional[bool]
     _checked_at: Optional[float]
     _started_at: float
     _task: Optional[asyncio.Task[None]]
 
-    def __init__(self, name: str, key: str, check: Callable[[], bool], *, interval: float = DB_CHECK_INTERVAL) -> None:
+    def __init__(
+        self,
+        name: str,
+        key: str,
+        check: Callable[[], Awaitable[bool]],
+        *,
+        interval: float = DB_CHECK_INTERVAL,
+        close: Optional[Callable[[], Awaitable[None]]] = None,
+    ) -> None:
         """Create the checker.
 
         :param name: Database name for status messages, e.g. "OpenSearch"
         :param key: Key of the check result in the endpoint response, e.g. "opensearch"
-        :param check: Blocking function which checks the database, it is called in a thread
+        :param check: Coroutine function which checks the database on the loop of the coordinator
         :param interval: Seconds between checks
+        :param close: Optional coroutine function which releases the connections of the check
         """
         self.name = name
         self.key = key
         self._check = check
+        self._close = close
         self._interval = interval
         self._healthy = None
         self._checked_at = None
@@ -83,7 +94,7 @@ class DbHealth:
         :return: The checker
         """
         client = os_client or OsClient(app_config, max_retries=0)
-        return cls("OpenSearch", DbType.OPENSEARCH.value, client.is_healthy, interval=interval)
+        return cls("OpenSearch", DbType.OPENSEARCH.value, client.is_healthy, interval=interval, close=client.aclose)
 
     @classmethod
     def postgresql(cls, app_config: ApplicationConfig, *, interval: float = DB_CHECK_INTERVAL) -> "DbHealth":
@@ -96,7 +107,8 @@ class DbHealth:
         # Imported here, so SQLAlchemy is not loaded with OpenSearch
         from app.db.pg_client import PgHealthChecker
 
-        return cls("PostgreSQL", DbType.POSTGRESQL.value, PgHealthChecker(app_config).is_healthy, interval=interval)
+        checker = PgHealthChecker(app_config)
+        return cls("PostgreSQL", DbType.POSTGRESQL.value, checker.is_healthy, interval=interval, close=checker.aclose)
 
     @classmethod
     def create(cls, app_config: ApplicationConfig) -> "DbHealth":
@@ -115,11 +127,11 @@ class DbHealth:
         return f"{self.name} is not healthy"
 
     async def check(self) -> bool:
-        """Check the database once, in a thread of the default executor.
+        """Check the database once.
 
         :return: Whether the database is healthy
         """
-        healthy = await asyncio.to_thread(self._check)
+        healthy = await self._check()
         self._healthy = healthy
         self._checked_at = time.monotonic()
         return healthy
@@ -142,6 +154,11 @@ class DbHealth:
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
+        if self._close is not None:
+            try:
+                await self._close()
+            except Exception as exc:  # pylint: disable=broad-except
+                LOGGER.exception(f"Failed to close the {self.name} health check", exc_info=exc)
 
     def status(self) -> dict[str, Any]:
         """Last check result and its age.

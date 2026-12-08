@@ -562,7 +562,7 @@ class AnalysisModelTraining:
             "time_weight_decay": self.search_cfg.TimeWeightDecay,
         }
 
-    def _collect_similar_hits(
+    async def _collect_similar_hits(
         self,
         project_id: int,
         requests: list[tuple[TestItemIndexData, str]],
@@ -577,7 +577,7 @@ class AnalysisModelTraining:
         :param requests: Request Test Items with their positive issue types
         :return: Found Test Items, one list per request Test Item, aligned with `requests`
         """
-        results = self.db_access.find_similar_items_for_training(
+        results = await self.db_access.find_similar_items_for_training(
             project_id, self.model_type, [(request_item, "") for request_item, _ in requests]
         )
 
@@ -590,7 +590,9 @@ class AnalysisModelTraining:
                 extra_requests.append((request_item, positive_issue_type))
 
         if extra_requests:
-            extra_results = self.db_access.find_similar_items_for_training(project_id, self.model_type, extra_requests)
+            extra_results = await self.db_access.find_similar_items_for_training(
+                project_id, self.model_type, extra_requests
+            )
             for position, extra_hits in zip(extra_positions, extra_results):
                 hits_by_id: dict[str, Hit[TestItemIndexData]] = {}
                 for hit in results[position] + extra_hits:
@@ -598,10 +600,10 @@ class AnalysisModelTraining:
                 results[position] = list(hits_by_id.values())
         return results
 
-    def _query_data(self, projects: list[int]) -> list[TrainingEntry[TestItemIndexData]]:
+    async def _query_data(self, projects: list[int]) -> list[TrainingEntry[TestItemIndexData]]:
         data: list[TrainingEntry[TestItemIndexData]] = []
         for project_id in projects:
-            for test_item in self.db_access.iter_items_with_issue_history(project_id, ITEM_FIELDS_TO_RETRIEVE):
+            async for test_item in self.db_access.iter_items_with_issue_history(project_id, ITEM_FIELDS_TO_RETRIEVE):
                 entry = build_entry_from_item(project_id, test_item)
                 if entry:
                     data.append(entry)
@@ -620,7 +622,7 @@ class AnalysisModelTraining:
             return {}
         return select_negative_items(test_items, self.filter_no_defect)
 
-    def _featurize_data(
+    async def _featurize_data(
         self,
         test_items: list[TrainingEntry[TestItemIndexData]],
         features: list[int],
@@ -655,7 +657,7 @@ class AnalysisModelTraining:
             for offset in range(0, len(requests), batch_size):
                 batch = requests[offset : offset + batch_size]
                 for (test_item, positive_issue_type), batch_hits in zip(
-                    batch, self._collect_similar_hits(project_id, batch)
+                    batch, await self._collect_similar_hits(project_id, batch)
                 ):
                     entry_features, entry_labels = self._featurize_entry(
                         test_item,
@@ -753,7 +755,7 @@ class AnalysisModelTraining:
     ) -> tuple[dict[str, list[float]], dict[str, list[float]], bool, float]:
         return train_several_times(new_model, data, labels, random_states, self.baseline_model)
 
-    def train(self, project_info: TrainInfo) -> tuple[int, dict[str, Any]]:
+    async def train(self, project_info: TrainInfo) -> tuple[int, dict[str, Any]]:
         time_training = monotonic()
         model_name = f'{project_info.model_type.name}_model_{datetime.now().strftime("%Y-%m-%d")}'
         baseline_model = os.path.basename(self.baseline_folder) if self.baseline_folder else ""
@@ -776,10 +778,12 @@ class AnalysisModelTraining:
         projects = [project_info.project]
         if project_info.additional_projects:
             projects.extend(project_info.additional_projects)
-        raw_train_data = self._query_data(projects)
+        raw_train_data = await self._query_data(projects)
         train_entries, excluded_items = remove_conflicting_entries(raw_train_data)
         negative_items = self._balance_data(train_entries)
-        train_data, labels = self._featurize_data(train_entries, new_model.feature_ids, excluded_items, negative_items)
+        train_data, labels = await self._featurize_data(
+            train_entries, new_model.feature_ids, excluded_items, negative_items
+        )
         LOGGER.debug(f"Loaded data for model training {self.model_type.name}")
 
         baseline_model_results, new_model_results, bad_data, data_proportion = self._train_several_times(

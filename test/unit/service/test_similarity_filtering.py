@@ -25,7 +25,7 @@ from app.db.db_access import DbAccess
 from app.service.analysis.boosting_handler import BoostingHandler, choose_fields_to_filter_strict
 from app.service.auto_analyzer_service import prepare_request_items_for_launch
 from app.service.suggest_service import SuggestService
-from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
+from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG, async_iter
 from test.replies import reply_models
 
 REQUEST_MESSAGE = (
@@ -100,7 +100,7 @@ def test_choose_fields_to_filter_strict(number_of_log_lines: int, min_similarity
 
 
 @pytest.mark.parametrize("number_of_log_lines", [-1, 2])
-def test_auto_analysis_removes_not_similar_found_items(number_of_log_lines: int):
+async def test_auto_analysis_removes_not_similar_found_items(number_of_log_lines: int):
     analyzer_config = AnalyzerConf(numberOfLogLines=number_of_log_lines, minShouldMatch=80)
     launch = build_launch(1, [REQUEST_MESSAGE], analyzer_config)
     request_items = prepare_request_items_for_launch(launch)
@@ -109,10 +109,10 @@ def test_auto_analysis_removes_not_similar_found_items(number_of_log_lines: int)
         build_found_hit(3, [REQUEST_MESSAGE], analyzer_config, {0: 0}),
     ]
     db_access = mock.Mock(spec=DbAccess)
-    db_access.iter_analysis_candidates.return_value = iter([(0, hits)])
+    db_access.iter_analysis_candidates.return_value = async_iter([(0, hits)])
     handler = BoostingHandler(mock.Mock(), APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access, mock.Mock())
 
-    results = handler._query_candidates_for_launch(launch, request_items)
+    results = await handler._query_candidates_for_launch(launch, request_items)
 
     db_access.iter_analysis_candidates.assert_called_once_with(
         launch, request_items, DEFAULT_SEARCH_CONFIG.AnalysisQueryBatchSize
@@ -122,7 +122,7 @@ def test_auto_analysis_removes_not_similar_found_items(number_of_log_lines: int)
 
 
 @pytest.mark.parametrize("all_messages_should_match, expected_ids", [(False, ["2", "3"]), (True, ["3"])])
-def test_auto_analysis_all_messages_should_match(all_messages_should_match: bool, expected_ids: list[str]):
+async def test_auto_analysis_all_messages_should_match(all_messages_should_match: bool, expected_ids: list[str]):
     analyzer_config = AnalyzerConf(numberOfLogLines=-1, allMessagesShouldMatch=all_messages_should_match)
     messages = [REQUEST_MESSAGE, DATABASE_MESSAGE]
     launch = build_launch(1, messages, analyzer_config)
@@ -132,11 +132,11 @@ def test_auto_analysis_all_messages_should_match(all_messages_should_match: bool
         build_found_hit(3, messages, analyzer_config, {0: 0, 1: 1}),
     ]
     db_access = mock.Mock(spec=DbAccess)
-    db_access.iter_analysis_candidates.return_value = iter([(0, hits)])
+    db_access.iter_analysis_candidates.return_value = async_iter([(0, hits)])
     db_access.get_searched_log_indices.return_value = [0, 1]
     handler = BoostingHandler(mock.Mock(), APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access, mock.Mock())
 
-    results = handler._query_candidates_for_launch(launch, request_items)
+    results = await handler._query_candidates_for_launch(launch, request_items)
 
     assert get_ids(results[0][1]) == expected_ids
     if all_messages_should_match:

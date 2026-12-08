@@ -151,7 +151,7 @@ class AutoAnalyzerService:
                 stats = stats_by_launch[launch.launchId]
                 stats.items_to_process += len(request_items)
                 context = AnalysisContext(launch=launch, stats=stats, chosen_namespaces=chosen_namespaces)
-                handler_results, not_found = self.chain.handle(context, request_items)
+                handler_results, not_found = await self.chain.handle(context, request_items)
                 stats.not_found += len(not_found)
                 for handler_result in handler_results:
                     stats.handler_results[handler_result.handler] += 1

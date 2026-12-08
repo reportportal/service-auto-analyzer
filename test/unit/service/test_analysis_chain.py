@@ -41,7 +41,7 @@ class ResolvingHandler(AnalysisHandler):
         self.resolved_ids = resolved_ids
         self.received: list[list[int]] = []
 
-    def _analyze(
+    async def _analyze(
         self, context: AnalysisContext, items: list[TestItemIndexData]
     ) -> tuple[list[HandlerResult], list[TestItemIndexData]]:
         self.received.append([int(item.test_item_id) for item in items])
@@ -60,7 +60,7 @@ class ResolvingHandler(AnalysisHandler):
 class FailingHandler(AnalysisHandler):
     name = "failing"
 
-    def _analyze(
+    async def _analyze(
         self, context: AnalysisContext, items: list[TestItemIndexData]
     ) -> tuple[list[HandlerResult], list[TestItemIndexData]]:
         raise RuntimeError("handler failure")
@@ -119,12 +119,12 @@ def get_published_item_ids(replies: Optional[list[Reply]]) -> list[int]:
     return [result["testItem"] for result in json.loads(payload(replies, ReplyType.ASYNC_REPLY))]
 
 
-def test_chain_passes_only_remaining_items_to_the_next_handler() -> None:
+async def test_chain_passes_only_remaining_items_to_the_next_handler() -> None:
     last = ResolvingHandler("last", {3})
     first = ResolvingHandler("first", {1}, next_handler=last)
     launch = build_launch(1, [1, 2, 3])
 
-    results, remaining = first.handle(build_context(launch), prepare_request_items_for_launch(launch))
+    results, remaining = await first.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
     assert first.received == [[1, 2, 3]]
     assert last.received == [[2, 3]]
@@ -132,23 +132,23 @@ def test_chain_passes_only_remaining_items_to_the_next_handler() -> None:
     assert get_ids(remaining) == [2]
 
 
-def test_chain_does_not_call_the_next_handler_when_nothing_remains() -> None:
+async def test_chain_does_not_call_the_next_handler_when_nothing_remains() -> None:
     last = ResolvingHandler("last", set())
     first = ResolvingHandler("first", {1, 2}, next_handler=last)
     launch = build_launch(1, [1, 2])
 
-    results, remaining = first.handle(build_context(launch), prepare_request_items_for_launch(launch))
+    results, remaining = await first.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
     assert len(results) == 2
     assert remaining == []
     assert last.received == []
 
 
-def test_last_handler_returns_its_remaining_items() -> None:
+async def test_last_handler_returns_its_remaining_items() -> None:
     handler = ResolvingHandler("only", {2})
     launch = build_launch(1, [1, 2])
 
-    results, remaining = handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
+    results, remaining = await handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
     assert [result.result.testItem for result in results] == [2]
     assert get_ids(remaining) == [1]
@@ -196,11 +196,11 @@ async def test_service_shares_chosen_namespaces_cache_between_launches() -> None
     contexts: list[AnalysisContext] = []
 
     class RecordingHandler(ResolvingHandler):
-        def _analyze(
+        async def _analyze(
             self, context: AnalysisContext, items: list[TestItemIndexData]
         ) -> tuple[list[HandlerResult], list[TestItemIndexData]]:
             contexts.append(context)
-            return super()._analyze(context, items)
+            return await super()._analyze(context, items)
 
     service = build_service(RecordingHandler("only", set()))
 
@@ -260,11 +260,11 @@ async def test_service_counts_results_by_handler(caplog: pytest.LogCaptureFixtur
     contexts: list[AnalysisContext] = []
 
     class RecordingHandler(ResolvingHandler):
-        def _analyze(
+        async def _analyze(
             self, context: AnalysisContext, items: list[TestItemIndexData]
         ) -> tuple[list[HandlerResult], list[TestItemIndexData]]:
             contexts.append(context)
-            return super()._analyze(context, items)
+            return await super()._analyze(context, items)
 
     chain = RecordingHandler("first", {1, 3}, next_handler=ResolvingHandler("last", {2}))
     service = build_service(chain)

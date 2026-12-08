@@ -171,7 +171,7 @@ class SuggestService:
         )
         return similarity_filter.filter(request_item, hits)
 
-    def _prepare_request_data(self, test_item_info: TestItemInfo) -> tuple[Optional[TestItemIndexData], int]:
+    async def _prepare_request_data(self, test_item_info: TestItemInfo) -> tuple[Optional[TestItemIndexData], int]:
         """Prepare request Test Item for suggestion search.
 
         ReportPortal has two suggestion modes, and this method prepares the request Test Item for each of them:
@@ -190,7 +190,7 @@ class SuggestService:
         test_item_id_for_suggest = test_item_info.testItemId
         if test_item_info.clusterId != 0:
             # Cluster case: find test item in cluster
-            found_test_item = self.db_access.find_cluster_item(
+            found_test_item = await self.db_access.find_cluster_item(
                 test_item_info.project, test_item_info.launchId, test_item_info.clusterId
             )
             if found_test_item is None or not found_test_item.logs:
@@ -220,9 +220,9 @@ class SuggestService:
         :param test_item_info: The test item to suggest issue types for
         :return: The reply with the suggestion results sorted by probability
         """
-        return [Reply(to_json_list(self._suggest_items(test_item_info)))]
+        return [Reply(to_json_list(await self._suggest_items(test_item_info)))]
 
-    def _suggest_items(self, test_item_info: TestItemInfo) -> list[SuggestAnalysisResult]:
+    async def _suggest_items(self, test_item_info: TestItemInfo) -> list[SuggestAnalysisResult]:
         """Suggest issue types for a test item based on similar historical items.
 
         :param test_item_info: The test item to suggest issue types for
@@ -237,14 +237,14 @@ class SuggestService:
         errors_count = 0
         feature_names: Optional[str] = None
         try:
-            request_item, test_item_id_for_suggest = self._prepare_request_data(test_item_info)
+            request_item, test_item_id_for_suggest = await self._prepare_request_data(test_item_info)
             prediction_results: list[PredictionResult] = []
             if request_item is None:
                 LOGGER.info(f"There are no logs to search by for test item {test_item_info.testItemId}")
             else:
                 LOGGER.info(f"Number of prepared logs for suggestion search: {len(request_item.logs or [])}")
                 LOGGER.debug(f"Test item search request for suggestions: {request_item.model_dump_json()}")
-                found_items = self.db_access.find_similar_items_for_suggest(test_item_info, request_item)
+                found_items = await self.db_access.find_similar_items_for_suggest(test_item_info, request_item)
                 LOGGER.info(f"Found {len(found_items)} items by FTS (KNN)")
                 LOGGER.debug("Items for suggestions by FTS (KNN): " + to_json_list(found_items))
                 similar_items = self._filter_by_similarity(test_item_info, request_item, found_items)

@@ -58,7 +58,7 @@ class AnalysisHandler(ABC):
         """
         self._next = next_handler
 
-    def handle(
+    async def handle(
         self, context: AnalysisContext, items: list[TestItemIndexData]
     ) -> tuple[list[HandlerResult], list[TestItemIndexData]]:
         """Analyze Test Items of a launch by this handler and the rest of the chain.
@@ -67,14 +67,14 @@ class AnalysisHandler(ABC):
         :param items: Prepared request Test Items, not analyzed yet
         :return: Results of this handler and of the rest of the chain, and Test Items no handler found results for
         """
-        results, remaining = self._analyze(context, items)
+        results, remaining = await self._analyze(context, items)
         if remaining and self._next is not None:
-            next_results, remaining = self._next.handle(context, remaining)
+            next_results, remaining = await self._next.handle(context, remaining)
             results = results + next_results
         return results, remaining
 
     @abstractmethod
-    def _analyze(
+    async def _analyze(
         self, context: AnalysisContext, items: list[TestItemIndexData]
     ) -> tuple[list[HandlerResult], list[TestItemIndexData]]:
         """Analyze the Test Items this handler can.

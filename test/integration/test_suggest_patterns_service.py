@@ -22,7 +22,7 @@ from app.db.db_access import DbAccess
 from app.service.suggest_patterns_service import SuggestPatternsService
 from app.utils.file_utils import read_json_file
 from app.utils.utils import ALL_BASE_ISSUE_TYPES
-from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
+from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG, async_iter
 from test.replies import reply_model
 
 
@@ -98,7 +98,7 @@ async def test_suggest_patterns_calls_correct_services(
         _build_item(entry["_source"]["issue_type"], entry["_source"]["detected_message"], idx)
         for idx, entry in enumerate(entries)
     ]
-    db_access_mock.iter_items_by_issue_types.return_value = items
+    db_access_mock.iter_items_by_issue_types.return_value = async_iter(items)
 
     # Execute the method
     result = reply_model(await suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)
@@ -118,7 +118,7 @@ async def test_suggest_patterns_with_nonexistent_index(
 ) -> None:
     """Test suggest_patterns when index does not exist."""
     test_project_id = 999
-    db_access_mock.iter_items_by_issue_types.return_value = []
+    db_access_mock.iter_items_by_issue_types.return_value = async_iter([])
 
     # Execute the method
     result = reply_model(await suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)
@@ -144,7 +144,7 @@ async def test_suggest_patterns_filters_and_aggregates_exceptions(
     items.append(_build_item("PB001", "java.lang.NullPointerException at test", 10))
     items.append(_build_item("TI001", "java.lang.NullPointerException at test", 11))
     items.append(_build_item("TI001", "java.lang.NullPointerException at test", 12))
-    db_access_mock.iter_items_by_issue_types.return_value = items
+    db_access_mock.iter_items_by_issue_types.return_value = async_iter(items)
 
     # Execute the method
     result = reply_model(await suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)
@@ -173,7 +173,7 @@ async def test_suggest_patterns_with_empty_results(
     """Test suggest_patterns when all scan results are empty."""
     test_project_id = 789
 
-    db_access_mock.iter_items_by_issue_types.return_value = []
+    db_access_mock.iter_items_by_issue_types.return_value = async_iter([])
 
     # Execute the method
     result = reply_model(await suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)

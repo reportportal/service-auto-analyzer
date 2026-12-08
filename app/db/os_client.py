@@ -18,12 +18,10 @@ import json
 import traceback
 from logging import DEBUG
 from time import monotonic
-from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
+from typing import Any, AsyncGenerator, Callable, Iterable, Optional, Sequence
 
 import opensearchpy.helpers
-import urllib3
-from opensearchpy import OpenSearch, RequestsHttpConnection, TransportError
-from urllib3.exceptions import InsecureRequestWarning
+from opensearchpy import AsyncOpenSearch, TransportError
 
 from app.commons import logging
 from app.commons.model.db import Hit, LogDataT
@@ -111,7 +109,7 @@ class OsClient:
     """OpenSearch client for Test Item-centric document indexing."""
 
     app_config: ApplicationConfig
-    _os_client: OpenSearch
+    _os_client: AsyncOpenSearch
     host: str
     _checked_indexes: set[str]
 
@@ -119,7 +117,7 @@ class OsClient:
         self,
         app_config: ApplicationConfig,
         *,
-        os_client: Optional[OpenSearch] = None,
+        os_client: Optional[AsyncOpenSearch] = None,
         max_retries: int = DEFAULT_MAX_RETRIES,
     ) -> None:
         """Initialize the OpenSearch client.
@@ -138,36 +136,45 @@ class OsClient:
             self._os_client = self._create_os_client(app_config, max_retries)
         self._checked_indexes = set()
 
-    def _create_os_client(self, app_config: ApplicationConfig, max_retries: int = DEFAULT_MAX_RETRIES) -> OpenSearch:
+    def _create_os_client(
+        self, app_config: ApplicationConfig, max_retries: int = DEFAULT_MAX_RETRIES
+    ) -> AsyncOpenSearch:
         """Create an OpenSearch client with the given configuration.
+
+        The client opens its HTTP session on the first request, on the running event loop, and is bound to that loop.
 
         :param app_config: Application configuration
         :param max_retries: How many times to retry a failed request, including timeouts
         :return: Configured OpenSearch client
         """
-        if not app_config.esVerifyCerts:
-            urllib3.disable_warnings(InsecureRequestWarning)
+        verify_certs = app_config.esVerifyCerts and not app_config.turnOffSslVerification
         kwargs: dict[str, Any] = {
             "timeout": 30,
             "max_retries": max_retries,
             "retry_on_timeout": True,
             "use_ssl": app_config.esUseSsl,
-            "verify_certs": app_config.esVerifyCerts,
-            "ssl_show_warn": app_config.esSslShowWarn,
-            "ca_certs": app_config.esCAcert,
-            "client_cert": app_config.esClientCert,
-            "client_key": app_config.esClientKey,
+            "verify_certs": verify_certs,
+            "ssl_show_warn": app_config.esSslShowWarn and verify_certs,
         }
+        # Empty paths mean "not set", the client rejects them as missing files
+        for name, path in (
+            ("ca_certs", app_config.esCAcert),
+            ("client_cert", app_config.esClientCert),
+            ("client_key", app_config.esClientKey),
+        ):
+            if path:
+                kwargs[name] = path
 
         if app_config.esUser:
             kwargs["http_auth"] = (app_config.esUser, app_config.esPassword)
 
-        if app_config.turnOffSslVerification:
-            kwargs["connection_class"] = RequestsHttpConnection
+        return AsyncOpenSearch([self.host], **kwargs)
 
-        return OpenSearch([self.host], **kwargs)
+    async def aclose(self) -> None:
+        """Close the HTTP session of the client."""
+        await self._os_client.close()
 
-    def is_healthy(self) -> bool:
+    async def is_healthy(self) -> bool:
         """Check whether OpenSearch is healthy.
 
         The request goes through the configured OpenSearch client, so it honors the same TLS and
@@ -180,15 +187,15 @@ class OsClient:
             return False
 
         try:
-            res = self._os_client.cluster.health(params={"request_timeout": HEALTH_CHECK_TIMEOUT})
+            res = await self._os_client.cluster.health(params={"request_timeout": HEALTH_CHECK_TIMEOUT})
         except Exception as err:
             LOGGER.exception("Error requesting OpenSearch cluster health", exc_info=err)
             return False
         return res.get("status", "") in {"green", "yellow"} if res else False
 
-    def _delete_index(self, index_name: str) -> bool:
+    async def _delete_index(self, index_name: str) -> bool:
         try:
-            self._os_client.indices.delete(index=index_name)
+            await self._os_client.indices.delete(index=index_name)
             self._checked_indexes.discard(index_name)
             LOGGER.debug(f"Index '{index_name}' deleted")
             return True
@@ -196,7 +203,7 @@ class OsClient:
             LOGGER.exception(f"Failed to delete index: {index_name}", exc_info=err)
             return False
 
-    def delete_index(self, project_id: str | int) -> bool:
+    async def delete_index(self, project_id: str | int) -> bool:
         """Delete the Test Item index for a project.
 
         :param project_id: The project identifier
@@ -204,13 +211,13 @@ class OsClient:
         """
         index_name = get_test_item_index_name(project_id, self.app_config.esProjectIndexPrefix)
         LOGGER.info(f"Deleting index: {index_name}")
-        result = self._delete_index(index_name)
+        result = await self._delete_index(index_name)
         old_suggest_index = f"{index_name}_suggest"  # for sake of cleanup
-        if self._index_exists(old_suggest_index, print_error=False):
-            result = result and self._delete_index(old_suggest_index)
+        if await self._index_exists(old_suggest_index, print_error=False):
+            result = result and await self._delete_index(old_suggest_index)
         return result
 
-    def _create_index(self, index_name: str) -> Response:
+    async def _create_index(self, index_name: str) -> Response:
         """
         Create a Test Item index in OpenSearch.
 
@@ -218,7 +225,7 @@ class OsClient:
         :return: Response with acknowledgment status
         """
         LOGGER.info(f"Creating Test Item index: {index_name}")
-        response = self._os_client.indices.create(
+        response = await self._os_client.indices.create(
             index=index_name,
             body={
                 "settings": file_utils.read_resource_file(INDEX_SETTINGS_FILE, to_json=True),
@@ -228,7 +235,7 @@ class OsClient:
         LOGGER.debug(f"Index '{index_name}' created")
         return Response(**response)
 
-    def _get_index(self, index_name: str, print_error: bool = True) -> Optional[dict[str, Any]]:
+    async def _get_index(self, index_name: str, print_error: bool = True) -> Optional[dict[str, Any]]:
         """Get index metadata, including its mappings.
 
         :param index_name: The index name to get
@@ -236,22 +243,22 @@ class OsClient:
         :return: Index metadata, or None if the index does not exist
         """
         try:
-            return self._os_client.indices.get(index=index_name)
+            return await self._os_client.indices.get(index=index_name)
         except Exception as err:
             if print_error:
                 LOGGER.exception(f"Index '{index_name}' was not found", exc_info=err)
             return None
 
-    def _index_exists(self, index_name: str, print_error: bool = True) -> bool:
+    async def _index_exists(self, index_name: str, print_error: bool = True) -> bool:
         """Check whether an index exists.
 
         :param index_name: The index name to check
         :param print_error: Whether to log errors
         :return: True if index exists
         """
-        return self._get_index(index_name, print_error) is not None
+        return await self._get_index(index_name, print_error) is not None
 
-    def _add_missing_mappings(self, index_name: str, index: dict[str, Any]) -> None:
+    async def _add_missing_mappings(self, index_name: str, index: dict[str, Any]) -> None:
         """Add the top-level fields of the current mappings which an index created by an older version lacks.
 
         Only new fields are added, OpenSearch does not allow to change existing ones. Documents indexed before keep no
@@ -271,12 +278,12 @@ class OsClient:
         if not missing:
             return
         try:
-            self._os_client.indices.put_mapping(index=index_name, body={"properties": missing})
+            await self._os_client.indices.put_mapping(index=index_name, body={"properties": missing})
             LOGGER.info(f"Added fields {', '.join(missing)} to the mappings of index '{index_name}'")
         except Exception as err:
             LOGGER.exception(f"Failed to add fields {', '.join(missing)} to index '{index_name}'", exc_info=err)
 
-    def _ensure_index_checked(self, index_name: str) -> bool:
+    async def _ensure_index_checked(self, index_name: str) -> bool:
         """Check whether an index exists, asking OpenSearch at most once per index.
 
         `indices.get` returns the index's whole metadata including its mappings. Callers that guard
@@ -295,14 +302,14 @@ class OsClient:
         """
         if index_name in self._checked_indexes:
             return True
-        index = self._get_index(index_name, print_error=False)
+        index = await self._get_index(index_name, print_error=False)
         if index is None:
             return False
-        self._add_missing_mappings(index_name, index)
+        await self._add_missing_mappings(index_name, index)
         self._checked_indexes.add(index_name)
         return True
 
-    def _index_exists_for_write(self, index_name: str) -> bool:
+    async def _index_exists_for_write(self, index_name: str) -> bool:
         """Check whether an index exists right before a write, without trusting the cache.
 
         Worker processes take the tasks of one project in turn, so another worker may have deleted
@@ -315,26 +322,26 @@ class OsClient:
         :return: True if the index exists
         """
         try:
-            exists = bool(self._os_client.indices.exists(index=index_name))
+            exists = bool(await self._os_client.indices.exists(index=index_name))
         except Exception as err:
             LOGGER.exception(f"Failed to check whether index exists: {index_name}", exc_info=err)
             return False
         if not exists:
             self._checked_indexes.discard(index_name)
             return False
-        return self._ensure_index_checked(index_name)
+        return await self._ensure_index_checked(index_name)
 
-    def _ensure_index_exists(self, index_name: str) -> bool:
+    async def _ensure_index_exists(self, index_name: str) -> bool:
         """Ensure the Test Item index exists before a write, creating it if necessary.
 
         :param index_name: The index name to check/create
         :return: True if index exists or was created successfully
         """
-        if self._index_exists_for_write(index_name):
+        if await self._index_exists_for_write(index_name):
             return True
 
         try:
-            response = self._create_index(index_name)
+            response = await self._create_index(index_name)
             if response.acknowledged:
                 self._checked_indexes.add(index_name)
                 return True
@@ -343,14 +350,37 @@ class OsClient:
             LOGGER.exception(f"Failed to ensure index exists: {index_name}", exc_info=err)
             return False
 
-    def _update_settings_after_read_only(self) -> None:
+    async def _update_settings_after_read_only(self) -> None:
         """Reset read-only settings on all indices after disk space recovery."""
         try:
-            self._os_client.indices.put_settings(index="_all", body={"index.blocks.read_only_allow_delete": None})
+            await self._os_client.indices.put_settings(
+                index="_all", body={"index.blocks.read_only_allow_delete": None}
+            )
         except Exception as err:
             LOGGER.exception("Failed to reset read-only settings on indices", exc_info=err)
 
-    def _execute_bulk(
+    async def _bulk(
+        self, bodies: list[dict[str, Any]], chunk_size: int, refresh: bool
+    ) -> tuple[int, list[dict[str, Any]]]:
+        """Run bulk operations, failed operations are returned, not raised.
+
+        :param bodies: List of bulk operation bodies
+        :param chunk_size: Number of operations in one request
+        :param refresh: Whether to refresh the index after the operations
+        :return: Number of succeeded operations and the failed ones
+        """
+        success_count, errors = await opensearchpy.helpers.async_bulk(
+            self._os_client,
+            bodies,
+            chunk_size=chunk_size,
+            request_timeout=30,
+            refresh=refresh,
+            raise_on_error=False,
+        )
+        # Without `stats_only` the errors are the list of failed operations
+        return success_count, errors if isinstance(errors, list) else []
+
+    async def _execute_bulk(
         self,
         bodies: list[dict[str, Any]],
         refresh: bool = True,
@@ -374,26 +404,12 @@ class OsClient:
 
         try:
             try:
-                success_count, errors = opensearchpy.helpers.bulk(
-                    self._os_client,
-                    bodies,
-                    chunk_size=es_chunk_number,
-                    request_timeout=30,
-                    refresh=refresh,
-                    raise_on_error=False,
-                )
+                success_count, errors = await self._bulk(bodies, es_chunk_number, refresh)
             except TransportError:
                 formatted_exception = traceback.format_exc()
                 LOGGER.warning(f"Bulk indexing failed, retrying: {formatted_exception}")
-                self._update_settings_after_read_only()
-                success_count, errors = opensearchpy.helpers.bulk(
-                    self._os_client,
-                    bodies,
-                    chunk_size=es_chunk_number,
-                    request_timeout=30,
-                    refresh=refresh,
-                    raise_on_error=False,
-                )
+                await self._update_settings_after_read_only()
+                success_count, errors = await self._bulk(bodies, es_chunk_number, refresh)
 
             # Each error is a single-key dict: {"<op_type>": {"_id": ..., "status": ..., "error": ...}}
             failed_ids = [str(next(iter(error.values())).get("_id")) for error in errors]
@@ -407,7 +423,7 @@ class OsClient:
             LOGGER.exception("Error in bulk indexing", exc_info=exc)
             return BulkResponse(took=0, errors=True)
 
-    def bulk_index_raw(
+    async def bulk_index_raw(
         self,
         bodies: list[dict[str, Any]],
         refresh: bool = True,
@@ -428,11 +444,11 @@ class OsClient:
         index_names = {body["_index"] for body in bodies}
 
         for index_name in index_names:
-            if not self._ensure_index_exists(index_name):
+            if not await self._ensure_index_exists(index_name):
                 LOGGER.error(f"Failed to ensure index exists: {index_name}")
                 return BulkResponse(took=0, errors=True)
 
-        return self._execute_bulk(bodies, refresh, chunk_size)
+        return await self._execute_bulk(bodies, refresh, chunk_size)
 
     def _prepare_bulk_bodies(self, index_name: str, test_items: list[TestItemIndexData]) -> list[dict[str, Any]]:
         """Prepare bulk index bodies from TestItemIndexData objects.
@@ -453,7 +469,7 @@ class OsClient:
             )
         return bodies
 
-    def bulk_index(
+    async def bulk_index(
         self,
         project_id: str | int,
         test_items: list[TestItemIndexData],
@@ -476,9 +492,9 @@ class OsClient:
         index_name = get_test_item_index_name(project_id, self.app_config.esProjectIndexPrefix)
         bodies = self._prepare_bulk_bodies(index_name, test_items)
 
-        return self.bulk_index_raw(bodies, refresh, chunk_size)
+        return await self.bulk_index_raw(bodies, refresh, chunk_size)
 
-    def _delete_by_query(
+    async def _delete_by_query(
         self,
         index_name: str,
         ids: list[str],
@@ -503,7 +519,7 @@ class OsClient:
             if not batch_ids:
                 continue
             try:
-                result = self._execute_delete_by_query(index_name, query_builder(batch_ids))
+                result = await self._execute_delete_by_query(index_name, query_builder(batch_ids))
                 deleted += result.get("deleted", 0)
                 if result.get("version_conflicts", 0):
                     # Conflicting documents were changed while being deleted and are kept, the second pass removes
@@ -511,13 +527,13 @@ class OsClient:
                     LOGGER.warning(
                         f"{result['version_conflicts']} documents changed during deletion in '{index_name}', retrying"
                     )
-                    result = self._execute_delete_by_query(index_name, query_builder(batch_ids))
+                    result = await self._execute_delete_by_query(index_name, query_builder(batch_ids))
                     deleted += result.get("deleted", 0)
             except Exception as err:
                 LOGGER.exception("Error in delete_by_query", exc_info=err)
         return deleted
 
-    def _execute_delete_by_query(self, index_name: str, body: dict[str, Any]) -> dict[str, Any]:
+    async def _execute_delete_by_query(self, index_name: str, body: dict[str, Any]) -> dict[str, Any]:
         """Delete documents by query and make the deletion visible to searches immediately.
 
         Requests, which follow a deletion, such as analysis after the index cleanup, must not find deleted documents.
@@ -526,9 +542,9 @@ class OsClient:
         :param body: Deletion query
         :return: OpenSearch response
         """
-        return self._os_client.delete_by_query(index=index_name, body=body, refresh=True, conflicts="proceed")
+        return await self._os_client.delete_by_query(index=index_name, body=body, refresh=True, conflicts="proceed")
 
-    def delete_test_items(self, project_id: str | int, test_item_ids: list[str]) -> int:
+    async def delete_test_items(self, project_id: str | int, test_item_ids: list[str]) -> int:
         """Delete Test Items by their IDs.
 
         :param project_id: The project identifier
@@ -542,10 +558,10 @@ class OsClient:
         LOGGER.info(f"Deleting {len(test_item_ids)} test items from '{index_name}'")
         t_start = monotonic()
 
-        if not self._ensure_index_checked(index_name):
+        if not await self._ensure_index_checked(index_name):
             return 0
 
-        deleted = self._delete_by_query(
+        deleted = await self._delete_by_query(
             index_name,
             test_item_ids,
             lambda ids: {"query": {"terms": {"test_item_id": ids}}},
@@ -553,7 +569,7 @@ class OsClient:
         LOGGER.info(f"Deleted {deleted} test items in {round(monotonic() - t_start, 2)} sec")
         return deleted
 
-    def delete_by_launch_ids(self, project_id: str | int, launch_ids: list[str]) -> int:
+    async def delete_by_launch_ids(self, project_id: str | int, launch_ids: list[str]) -> int:
         """Delete Test Items by launch IDs.
 
         :param project_id: The project identifier
@@ -567,10 +583,10 @@ class OsClient:
         LOGGER.info(f"Deleting test items for {len(launch_ids)} launches from '{index_name}'")
         t_start = monotonic()
 
-        if not self._ensure_index_checked(index_name):
+        if not await self._ensure_index_checked(index_name):
             return 0
 
-        deleted = self._delete_by_query(
+        deleted = await self._delete_by_query(
             index_name,
             launch_ids,
             lambda ids: {"query": {"terms": {"launch_id": ids}}},
@@ -594,7 +610,7 @@ class OsClient:
             query["size"] = self.app_config.esChunkNumber
         return query
 
-    def delete_by_launch_start_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
+    async def delete_by_launch_start_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
         """Delete Test Items by launch start time range.
 
         :param project_id: The project identifier
@@ -603,23 +619,23 @@ class OsClient:
         :return: Number of deleted documents
         """
         index_name = get_test_item_index_name(project_id, self.app_config.esProjectIndexPrefix)
-        if not self._ensure_index_checked(index_name):
+        if not await self._ensure_index_checked(index_name):
             return 0
 
         query = self._time_range_query("launch_start_time", start_date, end_date)
         try:
-            result = self._execute_delete_by_query(index_name, query)
+            result = await self._execute_delete_by_query(index_name, query)
             return result.get("deleted", 0)
         except Exception as err:
             LOGGER.exception("Error in delete_by_launch_start_time_range", exc_info=err)
             return 0
 
-    def search(
+    async def search(
         self, project_id: str | int, query: dict[str, Any], *, size: Optional[int] = None
-    ) -> Iterator[Hit[TestItemIndexData]]:
+    ) -> AsyncGenerator[Hit[TestItemIndexData], None]:
         """Scroll through all documents matching a query and yield them as a generator.
 
-        This is a scroll (`opensearchpy.helpers.scan`) meant to export every match: the `size` of the query body
+        This is a scroll (`opensearchpy.helpers.async_scan`) meant to export every match: the `size` of the query body
         only sets the page size and is overridden by the `size` argument of the scan, and the `sort` of the query
         is replaced with `_doc`, so documents are not scored. It also takes at least two requests: the search and
         the scroll cleanup. To get the top N best scored documents, use `msearch_grouped` or `msearch_batched`.
@@ -627,27 +643,27 @@ class OsClient:
         :param project_id: The project identifier
         :param query: OpenSearch query
         :param size: Optional custom page size for the scroll
-        :return: Iterator of typed search hits
+        :return: Async iterator of typed search hits
         """
         index_name = get_test_item_index_name(project_id, self.app_config.esProjectIndexPrefix)
-        if not self._ensure_index_checked(index_name):
+        if not await self._ensure_index_checked(index_name):
             return
 
         try:
             kwargs: dict[str, Any] = {}
             if size:
                 kwargs["size"] = size
-            for doc in opensearchpy.helpers.scan(self._os_client, query=query, index=index_name, **kwargs):
+            async for doc in opensearchpy.helpers.async_scan(self._os_client, query=query, index=index_name, **kwargs):
                 yield Hit[TestItemIndexData].from_dict(doc)
         except Exception as err:
             LOGGER.exception("Error in search", exc_info=err)
 
-    def msearch_grouped(
+    async def msearch_grouped(
         self,
         project_id: str | int,
         queries: Iterable[dict[str, Any]],
         hit_type: Optional[type[Hit[TestItemIndexData, LogDataT]]] = None,
-    ) -> Iterator[list[Hit[TestItemIndexData, LogDataT]]]:
+    ) -> AsyncGenerator[list[Hit[TestItemIndexData, LogDataT]], None]:
         """Execute several search operations at once, yielding each query's hits separately.
 
         One group is yielded per response, in submission order, so a caller matches a group to the
@@ -658,17 +674,17 @@ class OsClient:
         :param project_id: The project identifier
         :param queries: OpenSearch query iterable object, alternating header and body per query
         :param hit_type: Type of hits to build, it sets the type of logs in inner hits, `LogData` by default
-        :return: Iterator of hit lists, one per submitted query, in submission order
+        :return: Async iterator of hit lists, one per submitted query, in submission order
         """
         hit_builder = hit_type or Hit[TestItemIndexData]
         index_name = get_test_item_index_name(project_id, self.app_config.esProjectIndexPrefix)
-        if not self._ensure_index_checked(index_name):
+        if not await self._ensure_index_checked(index_name):
             return
 
         try:
             if LOGGER.is_enabled_for(DEBUG):
                 LOGGER.debug(f"Executing queries: {json.dumps(queries)}")
-            results = self._os_client.msearch(body=queries, index=index_name)
+            results = await self._os_client.msearch(body=queries, index=index_name)
             responses = results["responses"] or []
         except Exception as err:
             LOGGER.exception("Error in msearch", exc_info=err)
@@ -705,13 +721,13 @@ class OsClient:
                 LOGGER.debug(f"Queries result group: {to_json_list(group)}")
             yield group
 
-    def msearch_batched(
+    async def msearch_batched(
         self,
         project_id: str | int,
         queries: Sequence[dict[str, Any]],
         batch_size: int,
         hit_type: Optional[type[Hit[TestItemIndexData, LogDataT]]] = None,
-    ) -> Iterator[list[Hit[TestItemIndexData, LogDataT]]]:
+    ) -> AsyncGenerator[list[Hit[TestItemIndexData, LogDataT]], None]:
         """Execute independent search queries in batches of multi searches, yielding each query's hits separately.
 
         One multi search takes up to `batch_size` queries, so the request count is proportional to the query count
@@ -725,7 +741,7 @@ class OsClient:
         :param queries: Query bodies, without multi search headers
         :param batch_size: Maximum number of queries in one multi search
         :param hit_type: Type of hits to build, it sets the type of logs in inner hits, `LogData` by default
-        :return: Iterator of hit lists, one per query, in submission order
+        :return: Async iterator of hit lists, one per query, in submission order
         """
         batch_size = max(batch_size, 1)
         for offset in range(0, len(queries), batch_size):
@@ -735,7 +751,7 @@ class OsClient:
                 body.append({})
                 body.append(query)
             received = 0
-            for group in self.msearch_grouped(project_id, body, hit_type):
+            async for group in self.msearch_grouped(project_id, body, hit_type):
                 received += 1
                 yield group
             if 0 < received < len(batch):
@@ -748,7 +764,9 @@ class OsClient:
             for _ in range(received, len(batch)):
                 yield []
 
-    def bulk_update_issue_history(self, project_id: str | int, updates: list[TestItemHistoryData]) -> BulkResponse:
+    async def bulk_update_issue_history(
+        self, project_id: str | int, updates: list[TestItemHistoryData]
+    ) -> BulkResponse:
         """Bulk update issue_history for multiple Test Items.
 
         :param project_id: The project identifier
@@ -759,7 +777,7 @@ class OsClient:
             return BulkResponse(took=0, errors=False)
 
         index_name = get_test_item_index_name(project_id, self.app_config.esProjectIndexPrefix)
-        if not self._index_exists_for_write(index_name):
+        if not await self._index_exists_for_write(index_name):
             LOGGER.error(f"Index not exists: {index_name}")
             return BulkResponse(took=0, errors=True)
 
@@ -785,9 +803,9 @@ class OsClient:
                 }
             )
 
-        return self._execute_bulk(bodies)
+        return await self._execute_bulk(bodies)
 
-    def bulk_update_cluster_info(
+    async def bulk_update_cluster_info(
         self,
         project_id: str | int,
         updates: list[LogClusterData],
@@ -809,7 +827,7 @@ class OsClient:
             return BulkResponse(took=0, errors=False)
 
         index_name = get_test_item_index_name(project_id, self.app_config.esProjectIndexPrefix)
-        if not self._index_exists_for_write(index_name):
+        if not await self._index_exists_for_write(index_name):
             LOGGER.error(f"Index not exists: {index_name}")
             return BulkResponse(took=0, errors=True)
 
@@ -839,9 +857,9 @@ class OsClient:
                 )
             )
 
-        return self._execute_bulk(bodies, refresh=refresh, chunk_size=chunk_size)
+        return await self._execute_bulk(bodies, refresh=refresh, chunk_size=chunk_size)
 
-    def _remove_logs_with_predicate(
+    async def _remove_logs_with_predicate(
         self,
         project_id: str | int,
         query: dict[str, Any],
@@ -864,7 +882,7 @@ class OsClient:
         bodies: list[dict[str, Any]] = []
         removed_logs = 0
 
-        for hit in self.search(project_id, my_query):
+        async for hit in self.search(project_id, my_query):
             source = hit.source
             logs = list(source.logs or [])
             remaining_logs: list[LogData] = []
@@ -908,21 +926,21 @@ class OsClient:
         if not bodies:
             return removed_logs
 
-        bulk_response = self._execute_bulk(bodies)
+        bulk_response = await self._execute_bulk(bodies)
         if bulk_response.errors:
             LOGGER.error("Errors encountered while removing logs for project %s", project_id)
         return removed_logs
 
-    def _execute_update_by_query(self, index_name: str, body: dict[str, Any]) -> dict[str, Any]:
+    async def _execute_update_by_query(self, index_name: str, body: dict[str, Any]) -> dict[str, Any]:
         """Update documents by query and make the update visible to searches immediately.
 
         :param index_name: Target index name
         :param body: Update query with the script
         :return: OpenSearch response
         """
-        return self._os_client.update_by_query(index=index_name, body=body, refresh=True, conflicts="proceed")
+        return await self._os_client.update_by_query(index=index_name, body=body, refresh=True, conflicts="proceed")
 
-    def delete_logs_by_ids(self, project_id: str | int, log_ids: list[str]) -> int:
+    async def delete_logs_by_ids(self, project_id: str | int, log_ids: list[str]) -> int:
         """
         Delete logs by their identifiers and remove Test Items that become empty.
 
@@ -939,7 +957,7 @@ class OsClient:
         LOGGER.info(f"Deleting {len(log_ids)} logs from '{index_name}'")
         t_start = monotonic()
 
-        if not self._ensure_index_checked(index_name):
+        if not await self._ensure_index_checked(index_name):
             return 0
 
         unique_log_ids = list(dict.fromkeys(str(log_id) for log_id in log_ids))
@@ -952,7 +970,7 @@ class OsClient:
                 "script": {"source": REMOVE_LOGS_SCRIPT, "lang": "painless", "params": {"log_ids": batch_ids}},
             }
             try:
-                result = self._execute_update_by_query(index_name, body)
+                result = await self._execute_update_by_query(index_name, body)
                 changed += result.get("updated", 0) + result.get("deleted", 0)
                 if result.get("version_conflicts", 0):
                     # Conflicting Test Items were changed while being updated and are kept as is, the second pass
@@ -961,7 +979,7 @@ class OsClient:
                         f"{result['version_conflicts']} test items changed during log deletion in '{index_name}', "
                         "retrying"
                     )
-                    result = self._execute_update_by_query(index_name, body)
+                    result = await self._execute_update_by_query(index_name, body)
                     changed += result.get("updated", 0) + result.get("deleted", 0)
                 if result.get("failures"):
                     LOGGER.error(f"Failed to delete logs from some test items in '{index_name}': {result['failures']}")
@@ -970,7 +988,7 @@ class OsClient:
         LOGGER.info(f"Deleted logs from {changed} test items in {round(monotonic() - t_start, 2)} sec")
         return changed
 
-    def delete_by_log_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
+    async def delete_by_log_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
         """
         Delete logs by log_time range and remove Test Items that become empty.
 
@@ -1000,4 +1018,4 @@ class OsClient:
             }
         }
 
-        return self._remove_logs_with_predicate(project_id, query, is_in_range)
+        return await self._remove_logs_with_predicate(project_id, query, is_in_range)

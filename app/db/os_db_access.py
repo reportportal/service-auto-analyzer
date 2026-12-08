@@ -14,7 +14,8 @@
 
 """OpenSearch implementation of the data access interface: builds queries and runs them with `OsClient`."""
 
-from typing import Any, Iterable, Iterator, Optional, Sequence
+from contextlib import aclosing
+from typing import Any, AsyncGenerator, AsyncIterator, Iterable, Optional, Sequence
 
 from app.commons.model.clustering import ClusterLog, LaunchInfoForClustering
 from app.commons.model.db import Hit
@@ -88,15 +89,18 @@ class OsDbAccess(DbAccess):
         self.suggest_query_builder = SuggestQueryBuilder(self.search_cfg)
         self.error_hash_query_builder = ErrorHashQueryBuilder(self.search_cfg)
 
+    async def aclose(self) -> None:
+        await self.os_client.aclose()
+
     # Writes
 
-    def index_test_items(self, project_id: str | int, test_items: list[TestItemIndexData]) -> BulkResponse:
-        return self.os_client.bulk_index(project_id, test_items)
+    async def index_test_items(self, project_id: str | int, test_items: list[TestItemIndexData]) -> BulkResponse:
+        return await self.os_client.bulk_index(project_id, test_items)
 
-    def update_issue_history(self, project_id: str | int, updates: list[TestItemHistoryData]) -> BulkResponse:
-        return self.os_client.bulk_update_issue_history(project_id, updates)
+    async def update_issue_history(self, project_id: str | int, updates: list[TestItemHistoryData]) -> BulkResponse:
+        return await self.os_client.bulk_update_issue_history(project_id, updates)
 
-    def update_cluster_info(
+    async def update_cluster_info(
         self,
         project_id: str | int,
         updates: list[LogClusterData],
@@ -104,41 +108,41 @@ class OsDbAccess(DbAccess):
         refresh: bool = False,
         chunk_size: Optional[int] = None,
     ) -> BulkResponse:
-        return self.os_client.bulk_update_cluster_info(
+        return await self.os_client.bulk_update_cluster_info(
             project_id, updates, merged_updates=merged_updates, refresh=refresh, chunk_size=chunk_size
         )
 
     # Deletes
 
-    def delete_index(self, project_id: str | int) -> bool:
-        return self.os_client.delete_index(project_id)
+    async def delete_index(self, project_id: str | int) -> bool:
+        return await self.os_client.delete_index(project_id)
 
-    def delete_logs_by_ids(self, project_id: str | int, log_ids: list[str]) -> int:
-        return self.os_client.delete_logs_by_ids(project_id, log_ids)
+    async def delete_logs_by_ids(self, project_id: str | int, log_ids: list[str]) -> int:
+        return await self.os_client.delete_logs_by_ids(project_id, log_ids)
 
-    def delete_test_items(self, project_id: str | int, test_item_ids: list[str]) -> int:
-        return self.os_client.delete_test_items(project_id, test_item_ids)
+    async def delete_test_items(self, project_id: str | int, test_item_ids: list[str]) -> int:
+        return await self.os_client.delete_test_items(project_id, test_item_ids)
 
-    def delete_by_launch_ids(self, project_id: str | int, launch_ids: list[str]) -> int:
-        return self.os_client.delete_by_launch_ids(project_id, launch_ids)
+    async def delete_by_launch_ids(self, project_id: str | int, launch_ids: list[str]) -> int:
+        return await self.os_client.delete_by_launch_ids(project_id, launch_ids)
 
-    def delete_by_launch_start_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
-        return self.os_client.delete_by_launch_start_time_range(project_id, start_date, end_date)
+    async def delete_by_launch_start_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
+        return await self.os_client.delete_by_launch_start_time_range(project_id, start_date, end_date)
 
-    def delete_by_log_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
-        return self.os_client.delete_by_log_time_range(project_id, start_date, end_date)
+    async def delete_by_log_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
+        return await self.os_client.delete_by_log_time_range(project_id, start_date, end_date)
 
     # Reads
 
-    def _search_batched(
+    async def _search_batched(
         self, project_id: str | int, queries: Sequence[dict[str, Any]], batch_size: int
-    ) -> Iterator[tuple[int, list[Hit[TestItemIndexData]]]]:
+    ) -> AsyncGenerator[tuple[int, list[Hit[TestItemIndexData]]], None]:
         """Run queries in batches of multi searches, skipping empty ones.
 
         :param project_id: The project identifier
         :param queries: Queries, an empty query means there is nothing to search by
         :param batch_size: Maximum number of queries in one multi search
-        :return: Iterator of positions of non-empty queries with their hits, in the order of queries
+        :return: Async iterator of positions of non-empty queries with their hits, in the order of queries
         """
         positions = [position for position, query in enumerate(queries) if query]
         if not positions:
@@ -146,9 +150,15 @@ class OsDbAccess(DbAccess):
         found_hits = self.os_client.msearch_batched(
             project_id, [queries[position] for position in positions], batch_size
         )
-        yield from zip(positions, found_hits)
+        async with aclosing(found_hits):
+            position_iterator = iter(positions)
+            async for hits in found_hits:
+                position = next(position_iterator, None)
+                if position is None:
+                    break
+                yield position, hits
 
-    def _search_aligned(
+    async def _search_aligned(
         self, project_id: str | int, queries: Sequence[dict[str, Any]], batch_size: int
     ) -> list[list[Hit[TestItemIndexData]]]:
         """Run queries in batches of multi searches and align results with the queries.
@@ -159,24 +169,27 @@ class OsDbAccess(DbAccess):
         :return: Hits, one list per query in the order of queries, empty for empty queries
         """
         results: list[list[Hit[TestItemIndexData]]] = [[] for _ in queries]
-        for position, hits in self._search_batched(project_id, queries, batch_size):
+        async for position, hits in self._search_batched(project_id, queries, batch_size):
             results[position] = hits
         return results
 
-    def _search_one(self, project_id: str | int, query: dict[str, Any]) -> list[Hit[TestItemIndexData]]:
+    async def _search_one(self, project_id: str | int, query: dict[str, Any]) -> list[Hit[TestItemIndexData]]:
         """Run one query, which returns the best scored documents, unlike a scroll.
 
         :param project_id: The project identifier
         :param query: OpenSearch query
         :return: Found hits
         """
-        for hits in self.os_client.msearch_grouped(project_id, [{}, query]):
-            return hits
+        async with aclosing(self.os_client.msearch_grouped(project_id, [{}, query])) as groups:
+            async for hits in groups:
+                return hits
         return []
 
-    def search_for_similar_logs(self, search_req: SearchLogs, log_messages: list[str]) -> list[Hit[TestItemIndexData]]:
+    async def search_for_similar_logs(
+        self, search_req: SearchLogs, log_messages: list[str]
+    ) -> list[Hit[TestItemIndexData]]:
         query = build_search_logs_query(search_req, log_messages, self.app_config.esChunkNumber, self.search_cfg)
-        return list(self.os_client.search(search_req.projectId, query) or [])
+        return [hit async for hit in self.os_client.search(search_req.projectId, query)]
 
     def _build_suggest_query(self, test_item_info: TestItemInfo, request_item: TestItemIndexData) -> dict[str, Any]:
         """Build a query to search for Test Items similar to the request one by all its logs, for suggestions.
@@ -197,38 +210,40 @@ class OsDbAccess(DbAccess):
         query = add_constraints_for_launches_into_query_suggest(query, test_item_info, self.launch_boost)
         return add_start_time_decay(query, request_item.start_time, self.search_cfg.TimeWeightDecay)
 
-    def find_similar_items_for_suggest(
+    async def find_similar_items_for_suggest(
         self, test_item_info: TestItemInfo, request_item: TestItemIndexData
     ) -> list[Hit[TestItemIndexData]]:
         query = self._build_suggest_query(test_item_info, request_item)
         if not query:
             return []
-        return self._search_one(test_item_info.project, query)
+        return await self._search_one(test_item_info.project, query)
 
-    def find_cluster_item(
+    async def find_cluster_item(
         self, project_id: str | int, launch_id: str | int, cluster_id: str | int
     ) -> Optional[TestItemIndexData]:
         # A plain search, not a scroll: only the first found Test Item is needed
-        hits = self._search_one(project_id, build_cluster_item_query(launch_id, cluster_id))
+        hits = await self._search_one(project_id, build_cluster_item_query(launch_id, cluster_id))
         return hits[0].source if hits else None
 
-    def iter_items_by_issue_types(
+    async def iter_items_by_issue_types(
         self, project_id: str | int, issue_types: Iterable[str]
-    ) -> Iterator[TestItemIndexData]:
+    ) -> AsyncIterator[TestItemIndexData]:
         query = build_items_by_issue_types_query(issue_types, self.app_config.esChunkNumber)
-        for hit in self.os_client.search(project_id, query):
-            yield hit.source
+        async with aclosing(self.os_client.search(project_id, query)) as hits:
+            async for hit in hits:
+                yield hit.source
 
-    def iter_items_with_issue_history(
+    async def iter_items_with_issue_history(
         self, project_id: str | int, fields: Sequence[str]
-    ) -> Iterator[TestItemIndexData]:
+    ) -> AsyncIterator[TestItemIndexData]:
         query = build_issue_history_query(self.app_config.esChunkNumber, list(fields))
-        for hit in self.os_client.search(project_id, query):
-            yield hit.source
+        async with aclosing(self.os_client.search(project_id, query)) as hits:
+            async for hit in hits:
+                yield hit.source
 
-    def find_cluster_candidates(
+    async def find_cluster_candidates(
         self, launch_info: LaunchInfoForClustering, requests: Sequence[tuple[ClusterLog, float]]
-    ) -> Iterator[list[ClusterHit]]:
+    ) -> AsyncIterator[list[ClusterHit]]:
         queries = [
             build_cluster_similar_items_query(
                 log,
@@ -238,11 +253,15 @@ class OsDbAccess(DbAccess):
             )
             for log, min_similarity in requests
         ]
-        return self.os_client.msearch_batched(
-            launch_info.project, queries, self.search_cfg.AnalysisQueryBatchSize, ClusterHit
-        )
+        async with aclosing(
+            self.os_client.msearch_batched(
+                launch_info.project, queries, self.search_cfg.AnalysisQueryBatchSize, ClusterHit
+            )
+        ) as groups:
+            async for group in groups:
+                yield group
 
-    def find_items_by_error_hash(
+    async def find_items_by_error_hash(
         self,
         launch: Launch,
         request_items: Sequence[TestItemIndexData],
@@ -255,7 +274,7 @@ class OsDbAccess(DbAccess):
             self.error_hash_query_builder.build(launch, request_item, size=size, same_test_case=same_test_case)
             for request_item in request_items
         ]
-        return self._search_aligned(launch.project, queries, batch_size)
+        return await self._search_aligned(launch.project, queries, batch_size)
 
     def _build_analysis_query(self, launch: Launch, request_item: TestItemIndexData) -> dict[str, Any]:
         """Build a query to search for Test Items similar to the request one by all its logs, for Auto-analysis.
@@ -278,11 +297,13 @@ class OsDbAccess(DbAccess):
         query = add_constraints_for_launches_into_query(query, launch, self.launch_boost)
         return add_start_time_decay(query, request_item.start_time, self.search_cfg.TimeWeightDecay)
 
-    def iter_analysis_candidates(
+    async def iter_analysis_candidates(
         self, launch: Launch, request_items: Sequence[TestItemIndexData], batch_size: int
-    ) -> Iterator[tuple[int, list[Hit[TestItemIndexData]]]]:
+    ) -> AsyncIterator[tuple[int, list[Hit[TestItemIndexData]]]]:
         queries = [self._build_analysis_query(launch, request_item) for request_item in request_items]
-        return self._search_batched(launch.project, queries, batch_size)
+        async with aclosing(self._search_batched(launch.project, queries, batch_size)) as found:
+            async for position, hits in found:
+                yield position, hits
 
     def get_searched_log_indices(self, launch: Launch, request_item: TestItemIndexData) -> list[int]:
         return self.analysis_query_builder.select_log_indices(request_item, launch.analyzerConfig.numberOfLogLines)
@@ -317,11 +338,11 @@ class OsDbAccess(DbAccess):
         add_training_launch_boosts(query, model_type, request_item, self.launch_boost)
         return add_start_time_decay(query, request_item.start_time, self.search_cfg.TimeWeightDecay)
 
-    def find_similar_items_for_training(
+    async def find_similar_items_for_training(
         self, project_id: str | int, model_type: ModelType, requests: Sequence[tuple[TestItemIndexData, str]]
     ) -> list[list[Hit[TestItemIndexData]]]:
         queries = [
             self._build_training_query(model_type, request_item, exclude_issue_type)
             for request_item, exclude_issue_type in requests
         ]
-        return self._search_aligned(project_id, queries, self.search_cfg.AnalysisQueryBatchSize)
+        return await self._search_aligned(project_id, queries, self.search_cfg.AnalysisQueryBatchSize)

@@ -12,7 +12,7 @@ from app.db.os_db_access import OsDbAccess
 from app.db.query_builder import get_log_inner_hits_name
 from app.ml.training.train_analysis_model import METRIC, AnalysisModelTraining
 from app.utils import file_utils
-from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
+from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG, async_iter
 
 
 def _make_log_data(log_id: str, log_order: int, message: str) -> LogData:
@@ -72,7 +72,7 @@ def _make_search_config():
 
 
 @pytest.mark.parametrize("model_type", [ModelType.auto_analysis, ModelType.suggestion])
-def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> None:
+async def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> None:
     search_cfg = _make_search_config()
     object_saver = mock.Mock()
     object_saver.get_folder_objects.return_value = []
@@ -189,9 +189,9 @@ def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> None:
         _make_similar_hit(candidate_ab, 2.0),
         _make_similar_hit(candidate_si, 1.0),
     ]
-    os_client.search = mock.Mock(side_effect=lambda _p, _r: iter(project_hits))
+    os_client.search = mock.Mock(side_effect=lambda _p, _r: async_iter(project_hits))
     os_client.msearch_grouped = mock.Mock(
-        side_effect=lambda _p, bodies, _hit_type: iter([similar_hits] * (len(bodies) // 2))
+        side_effect=lambda _p, bodies, _hit_type: async_iter([similar_hits] * (len(bodies) // 2))
     )
 
     training = AnalysisModelTraining(
@@ -209,7 +209,7 @@ def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> None:
             "_train_several_times",
             return_value=({METRIC: [0.1]}, {METRIC: [0.1]}, True, 0.0),
         ) as train_mock:
-            training.train(TrainInfo(model_type=model_type, project=123))
+            await training.train(TrainInfo(model_type=model_type, project=123))
 
     choose_model_mock.assert_called_once_with(123, ModelType.defect_type)
     training.namespace_finder.get_chosen_namespaces.assert_called_once_with(123)
@@ -278,7 +278,7 @@ def _get_query_excluded_issue_type(query: dict) -> str:
     return next((clause["term"]["issue_type"] for clause in must_not if "issue_type" in clause.get("term", {})), "")
 
 
-def test_similar_items_are_searched_in_batches_with_second_round_for_negatives() -> None:
+async def test_similar_items_are_searched_in_batches_with_second_round_for_negatives() -> None:
     """First searches of all request Test Items go in batches, then the searches for negative cases, in batches too."""
     search_cfg = _make_search_config().model_copy(update={"AnalysisQueryBatchSize": 2})
     object_saver = mock.Mock()
@@ -320,11 +320,11 @@ def test_similar_items_are_searched_in_batches_with_second_round_for_negatives()
             groups.append(
                 negative_hits[request_id] if _get_query_excluded_issue_type(query) else first_round[request_id]
             )
-        return iter(groups)
+        return async_iter(groups)
 
     os_client.msearch_grouped = mock.Mock(side_effect=respond)
 
-    results = training._collect_similar_hits(123, requests)
+    results = await training._collect_similar_hits(123, requests)
 
     # 3 first searches in batches of 2, then 2 searches for negatives in one batch
     calls = os_client.msearch_grouped.call_args_list

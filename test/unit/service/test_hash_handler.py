@@ -31,7 +31,7 @@ from app.service.analysis import (
     SameTestHashHandler,
 )
 from app.service.auto_analyzer_service import AutoAnalyzerService, prepare_request_items_for_launch
-from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
+from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG, async_iter
 from test.replies import payload
 
 LAUNCH_ID = 10
@@ -88,7 +88,7 @@ def build_db_access(*lookups: list[list[Hit]]) -> mock.Mock:
     """
     db_access = mock.Mock(spec=DbAccess)
     db_access.find_items_by_error_hash.side_effect = list(lookups)
-    db_access.iter_analysis_candidates.side_effect = lambda *_args, **_kwargs: iter([])
+    db_access.iter_analysis_candidates.side_effect = lambda *_args, **_kwargs: async_iter([])
     return db_access
 
 
@@ -108,11 +108,11 @@ def get_analyzed_ids(db_access: mock.Mock) -> list[list[int]]:
     return [get_ids(call.args[1]) for call in db_access.iter_analysis_candidates.call_args_list]
 
 
-def test_single_earlier_run_is_enough() -> None:
+async def test_single_earlier_run_is_enough() -> None:
     launch = build_launch([1])
     handler = build_handler(build_db_access([[build_hit(7, "pb001")]]))
 
-    results, remaining = handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
+    results, remaining = await handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
     assert [(r.result.testItem, r.result.issueType, r.result.relevantItem, r.handler) for r in results] == [
         (1, "pb001", 7, "hash_same_test")
@@ -120,7 +120,7 @@ def test_single_earlier_run_is_enough() -> None:
     assert remaining == []
 
 
-def test_agreeing_runs_take_the_newest_as_relevant_item() -> None:
+async def test_agreeing_runs_take_the_newest_as_relevant_item() -> None:
     launch = build_launch([1])
     hits = [
         build_hit(9, "ab_custom", "2026-10-03 10:00:00"),
@@ -129,60 +129,60 @@ def test_agreeing_runs_take_the_newest_as_relevant_item() -> None:
     ]
     handler = build_handler(build_db_access([hits]))
 
-    results, remaining = handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
+    results, remaining = await handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
     assert [(r.result.issueType, r.result.relevantItem) for r in results] == [("ab_custom", 9)]
     assert remaining == []
 
 
-def test_conflicting_runs_are_passed_on() -> None:
+async def test_conflicting_runs_are_passed_on() -> None:
     launch = build_launch([1])
     handler = build_handler(build_db_access([[build_hit(9, "pb001"), build_hit(8, "ab001")]]))
 
-    results, remaining = handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
+    results, remaining = await handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
     assert results == []
     assert get_ids(remaining) == [1]
 
 
-def test_items_without_earlier_runs_are_passed_on() -> None:
+async def test_items_without_earlier_runs_are_passed_on() -> None:
     launch = build_launch([1, 2])
     handler = build_handler(build_db_access([[build_hit(7, "si001")], []]))
 
-    results, remaining = handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
+    results, remaining = await handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
     assert [r.result.testItem for r in results] == [1]
     assert get_ids(remaining) == [2]
 
 
-def test_runs_without_issue_type_are_passed_on() -> None:
+async def test_runs_without_issue_type_are_passed_on() -> None:
     launch = build_launch([1])
     handler = build_handler(build_db_access([[build_hit(7, "")]]))
 
-    results, remaining = handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
+    results, remaining = await handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
     assert results == []
     assert get_ids(remaining) == [1]
 
 
-def test_lookup_asks_for_the_latest_runs_of_the_same_test_case() -> None:
+async def test_lookup_asks_for_the_latest_runs_of_the_same_test_case() -> None:
     launch = build_launch([1])
     items = prepare_request_items_for_launch(launch)
     db_access = build_db_access([[]])
 
-    build_handler(db_access).handle(build_context(launch), items)
+    await build_handler(db_access).handle(build_context(launch), items)
 
     db_access.find_items_by_error_hash.assert_called_once_with(
         launch, items, size=3, same_test_case=True, batch_size=200
     )
 
 
-def test_lookup_batch_size_is_passed_to_data_access() -> None:
+async def test_lookup_batch_size_is_passed_to_data_access() -> None:
     launch = build_launch([1, 2, 3, 4, 5])
     items = prepare_request_items_for_launch(launch)
     db_access = build_db_access([[], [], [], [], [build_hit(7, "pb001")]])
 
-    results, remaining = build_handler(db_access, lookup_batch_size=2).handle(build_context(launch), items)
+    results, remaining = await build_handler(db_access, lookup_batch_size=2).handle(build_context(launch), items)
 
     db_access.find_items_by_error_hash.assert_called_once_with(
         launch, items, size=3, same_test_case=True, batch_size=2
@@ -244,14 +244,14 @@ def build_any_test_handler(db_access: mock.Mock) -> AnyTestHashHandler:
     return AnyTestHashHandler(DEFAULT_SEARCH_CONFIG, db_access)
 
 
-def analyze_by_any_test(hits: list[Hit]) -> tuple[list, list[TestItemIndexData]]:
+async def analyze_by_any_test(hits: list[Hit]) -> tuple[list, list[TestItemIndexData]]:
     launch = build_launch([1])
     handler = build_any_test_handler(build_db_access([hits]))
-    return handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
+    return await handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
 
-def test_any_test_takes_the_issue_type_all_test_cases_agree_on() -> None:
-    results, remaining = analyze_by_any_test(
+async def test_any_test_takes_the_issue_type_all_test_cases_agree_on() -> None:
+    results, remaining = await analyze_by_any_test(
         [
             build_hit(9, "pb001", "2026-10-03 10:00:00", test_case_hash=OTHER_TEST),
             build_hit(8, "pb001", "2026-10-02 10:00:00", test_case_hash=3),
@@ -264,8 +264,8 @@ def test_any_test_takes_the_issue_type_all_test_cases_agree_on() -> None:
     assert remaining == []
 
 
-def test_any_test_passes_on_conflicting_test_cases() -> None:
-    results, remaining = analyze_by_any_test(
+async def test_any_test_passes_on_conflicting_test_cases() -> None:
+    results, remaining = await analyze_by_any_test(
         [build_hit(9, "pb001", test_case_hash=OTHER_TEST), build_hit(8, "ab001", test_case_hash=3)]
     )
 
@@ -273,8 +273,8 @@ def test_any_test_passes_on_conflicting_test_cases() -> None:
     assert get_ids(remaining) == [1]
 
 
-def test_any_test_takes_no_defect_of_the_newest_run_of_the_same_test_case() -> None:
-    results, _ = analyze_by_any_test(
+async def test_any_test_takes_no_defect_of_the_newest_run_of_the_same_test_case() -> None:
+    results, _ = await analyze_by_any_test(
         [
             build_hit(9, "pb001", "2026-10-03 10:00:00", test_case_hash=OTHER_TEST),
             build_hit(8, "nd_flaky", "2026-10-02 10:00:00", test_case_hash=1),
@@ -285,8 +285,8 @@ def test_any_test_takes_no_defect_of_the_newest_run_of_the_same_test_case() -> N
     assert [(r.result.issueType, r.result.relevantItem) for r in results] == [("nd_flaky", 8)]
 
 
-def test_any_test_skips_no_defect_when_the_newest_run_of_the_same_test_case_is_not_one() -> None:
-    results, _ = analyze_by_any_test(
+async def test_any_test_skips_no_defect_when_the_newest_run_of_the_same_test_case_is_not_one() -> None:
+    results, _ = await analyze_by_any_test(
         [
             build_hit(9, "pb001", "2026-10-03 10:00:00", test_case_hash=1),
             build_hit(8, "nd001", "2026-10-02 10:00:00", test_case_hash=1),
@@ -298,8 +298,8 @@ def test_any_test_skips_no_defect_when_the_newest_run_of_the_same_test_case_is_n
     assert [(r.result.issueType, r.result.relevantItem) for r in results] == [("pb001", 9)]
 
 
-def test_any_test_ignores_no_defect_of_other_test_cases() -> None:
-    results, _ = analyze_by_any_test(
+async def test_any_test_ignores_no_defect_of_other_test_cases() -> None:
+    results, _ = await analyze_by_any_test(
         [
             build_hit(9, "nd001", "2026-10-03 10:00:00", test_case_hash=OTHER_TEST),
             build_hit(8, "si001", "2026-10-02 10:00:00", test_case_hash=3),
@@ -309,19 +309,19 @@ def test_any_test_ignores_no_defect_of_other_test_cases() -> None:
     assert [(r.result.issueType, r.result.relevantItem) for r in results] == [("si001", 8)]
 
 
-def test_any_test_passes_on_only_no_defect_of_other_test_cases() -> None:
-    results, remaining = analyze_by_any_test([build_hit(9, "nd001", test_case_hash=OTHER_TEST)])
+async def test_any_test_passes_on_only_no_defect_of_other_test_cases() -> None:
+    results, remaining = await analyze_by_any_test([build_hit(9, "nd001", test_case_hash=OTHER_TEST)])
 
     assert results == []
     assert get_ids(remaining) == [1]
 
 
-def test_any_test_looks_up_items_without_test_case_hash() -> None:
+async def test_any_test_looks_up_items_without_test_case_hash() -> None:
     launch = build_launch([1], test_case_hash=0)
     items = prepare_request_items_for_launch(launch)
     db_access = build_db_access([[build_hit(9, "nd001", test_case_hash=0), build_hit(8, "ab001", test_case_hash=0)]])
 
-    results, remaining = build_any_test_handler(db_access).handle(build_context(launch), items)
+    results, remaining = await build_any_test_handler(db_access).handle(build_context(launch), items)
 
     db_access.find_items_by_error_hash.assert_called_once_with(
         launch, items, size=20, same_test_case=False, batch_size=200

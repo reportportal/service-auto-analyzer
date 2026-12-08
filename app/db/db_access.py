@@ -31,7 +31,7 @@ The module must stay light: it imports only models, so it may be imported anywhe
 """
 
 from abc import ABCMeta, abstractmethod
-from typing import Iterable, Iterator, Optional, Sequence, Union
+from typing import AsyncIterator, Iterable, Optional, Sequence, Union
 
 from app.commons.model.clustering import ClusterLog, LaunchInfoForClustering
 from app.commons.model.db import Hit
@@ -60,7 +60,7 @@ class DbAccess(metaclass=ABCMeta):
     # Writes
 
     @abstractmethod
-    def index_test_items(self, project_id: str | int, test_items: list[TestItemIndexData]) -> BulkResponse:
+    async def index_test_items(self, project_id: str | int, test_items: list[TestItemIndexData]) -> BulkResponse:
         """Store Test Items, replacing the stored ones with the same IDs. Project storage is created if missing.
 
         :param project_id: The project identifier
@@ -70,7 +70,7 @@ class DbAccess(metaclass=ABCMeta):
         ...
 
     @abstractmethod
-    def update_issue_history(self, project_id: str | int, updates: list[TestItemHistoryData]) -> BulkResponse:
+    async def update_issue_history(self, project_id: str | int, updates: list[TestItemHistoryData]) -> BulkResponse:
         """Set the current issue type of Test Items and append it to their issue history.
 
         :param project_id: The project identifier
@@ -80,7 +80,7 @@ class DbAccess(metaclass=ABCMeta):
         ...
 
     @abstractmethod
-    def update_cluster_info(
+    async def update_cluster_info(
         self,
         project_id: str | int,
         updates: list[LogClusterData],
@@ -102,7 +102,7 @@ class DbAccess(metaclass=ABCMeta):
     # Deletes
 
     @abstractmethod
-    def delete_index(self, project_id: str | int) -> bool:
+    async def delete_index(self, project_id: str | int) -> bool:
         """Delete all stored data of a project.
 
         :param project_id: The project identifier
@@ -111,7 +111,7 @@ class DbAccess(metaclass=ABCMeta):
         ...
 
     @abstractmethod
-    def delete_logs_by_ids(self, project_id: str | int, log_ids: list[str]) -> int:
+    async def delete_logs_by_ids(self, project_id: str | int, log_ids: list[str]) -> int:
         """Delete logs from Test Items; Test Items left without logs are deleted.
 
         :param project_id: The project identifier
@@ -121,7 +121,7 @@ class DbAccess(metaclass=ABCMeta):
         ...
 
     @abstractmethod
-    def delete_test_items(self, project_id: str | int, test_item_ids: list[str]) -> int:
+    async def delete_test_items(self, project_id: str | int, test_item_ids: list[str]) -> int:
         """Delete Test Items.
 
         :param project_id: The project identifier
@@ -131,7 +131,7 @@ class DbAccess(metaclass=ABCMeta):
         ...
 
     @abstractmethod
-    def delete_by_launch_ids(self, project_id: str | int, launch_ids: list[str]) -> int:
+    async def delete_by_launch_ids(self, project_id: str | int, launch_ids: list[str]) -> int:
         """Delete all Test Items of Launches.
 
         :param project_id: The project identifier
@@ -141,7 +141,7 @@ class DbAccess(metaclass=ABCMeta):
         ...
 
     @abstractmethod
-    def delete_by_launch_start_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
+    async def delete_by_launch_start_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
         """Delete Test Items of Launches started in the given interval.
 
         :param project_id: The project identifier
@@ -152,7 +152,7 @@ class DbAccess(metaclass=ABCMeta):
         ...
 
     @abstractmethod
-    def delete_by_log_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
+    async def delete_by_log_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
         """Delete logs written in the given interval; Test Items left without logs are deleted.
 
         :param project_id: The project identifier
@@ -165,7 +165,9 @@ class DbAccess(metaclass=ABCMeta):
     # Reads
 
     @abstractmethod
-    def search_for_similar_logs(self, search_req: SearchLogs, log_messages: list[str]) -> list[Hit[TestItemIndexData]]:
+    async def search_for_similar_logs(
+        self, search_req: SearchLogs, log_messages: list[str]
+    ) -> list[Hit[TestItemIndexData]]:
         """Find "To Investigate" Test Items of the requested Launches with logs similar to the given messages.
 
         :param search_req: Search request
@@ -175,7 +177,7 @@ class DbAccess(metaclass=ABCMeta):
         ...
 
     @abstractmethod
-    def find_similar_items_for_suggest(
+    async def find_similar_items_for_suggest(
         self, test_item_info: TestItemInfo, request_item: TestItemIndexData
     ) -> list[Hit[TestItemIndexData]]:
         """Find analyzed Test Items similar to the request one by all its logs, to suggest an issue type.
@@ -188,7 +190,7 @@ class DbAccess(metaclass=ABCMeta):
         ...
 
     @abstractmethod
-    def find_cluster_item(
+    async def find_cluster_item(
         self, project_id: str | int, launch_id: str | int, cluster_id: str | int
     ) -> Optional[TestItemIndexData]:
         """Find any analyzed Test Item of a Launch which has a log in the given cluster.
@@ -203,43 +205,43 @@ class DbAccess(metaclass=ABCMeta):
     @abstractmethod
     def iter_items_by_issue_types(
         self, project_id: str | int, issue_types: Iterable[str]
-    ) -> Iterator[TestItemIndexData]:
+    ) -> AsyncIterator[TestItemIndexData]:
         """Iterate over all Test Items of any of the given base issue types.
 
         :param project_id: The project identifier
         :param issue_types: Base issue types, e.g. "pb", "ab"; a Test Item matches if its issue type starts with one
-        :return: Iterator of Test Items with their Launch ID, ID, issue type and logs, in no particular order
+        :return: Async iterator of Test Items with their Launch ID, ID, issue type and logs, in no particular order
         """
         ...
 
     @abstractmethod
     def iter_items_with_issue_history(
         self, project_id: str | int, fields: Sequence[str]
-    ) -> Iterator[TestItemIndexData]:
+    ) -> AsyncIterator[TestItemIndexData]:
         """Iterate over all Test Items which have issue history.
 
         :param project_id: The project identifier
         :param fields: `TestItemIndexData` fields to read, others are left with default values
-        :return: Iterator of Test Items, in no particular order
+        :return: Async iterator of Test Items, in no particular order
         """
         ...
 
     @abstractmethod
     def find_cluster_candidates(
         self, launch_info: LaunchInfoForClustering, requests: Sequence[tuple[ClusterLog, float]]
-    ) -> Iterator[list[ClusterHit]]:
+    ) -> AsyncIterator[list[ClusterHit]]:
         """Find Test Items with logs which can join the cluster of each given log.
 
         :param launch_info: Clustering request
         :param requests: Logs of the Launch, each the first one in its cluster, with the minimum similarity of the
                          message of a found log to it in the range [0.0, 1.0]
-        :return: Iterator of found Test Items, exactly one list per request in the order of requests; found logs are
-                 in inner hits named by the log path, see the module docstring
+        :return: Async iterator of found Test Items, exactly one list per request in the order of requests; found
+                 logs are in inner hits named by the log path, see the module docstring
         """
         ...
 
     @abstractmethod
-    def find_items_by_error_hash(
+    async def find_items_by_error_hash(
         self,
         launch: Launch,
         request_items: Sequence[TestItemIndexData],
@@ -265,7 +267,7 @@ class DbAccess(metaclass=ABCMeta):
     @abstractmethod
     def iter_analysis_candidates(
         self, launch: Launch, request_items: Sequence[TestItemIndexData], batch_size: int
-    ) -> Iterator[tuple[int, list[Hit[TestItemIndexData]]]]:
+    ) -> AsyncIterator[tuple[int, list[Hit[TestItemIndexData]]]]:
         """Find analyzed Test Items similar to each request Test Item by all its logs, for Auto-analysis.
 
         Results are produced lazily, `batch_size` request Test Items at a time, so a caller which processes each
@@ -274,7 +276,7 @@ class DbAccess(metaclass=ABCMeta):
         :param launch: Launch being analyzed, its analyzer config sets the search options and restricts Launches
         :param request_items: Prepared request Test Items
         :param batch_size: Maximum number of request Test Items searched at once
-        :return: Iterator of positions of request Test Items with the Test Items found for them, see the module
+        :return: Async iterator of positions of request Test Items with the Test Items found for them, see the module
                  docstring for the order and inner hits; request Test Items without logs to search by are skipped
         """
         ...
@@ -290,7 +292,7 @@ class DbAccess(metaclass=ABCMeta):
         ...
 
     @abstractmethod
-    def find_similar_items_for_training(
+    async def find_similar_items_for_training(
         self, project_id: str | int, model_type: ModelType, requests: Sequence[tuple[TestItemIndexData, str]]
     ) -> list[list[Hit[TestItemIndexData]]]:
         """Find analyzed Test Items similar to each request Test Item by all its logs, for model training.

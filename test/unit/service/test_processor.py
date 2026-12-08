@@ -29,8 +29,8 @@ PROJECT_ID = 2
 
 
 @pytest.fixture
-def opensearch_mock() -> mock.Mock:
-    client = mock.Mock()
+def opensearch_mock() -> mock.AsyncMock:
+    client = mock.AsyncMock()
     client.indices.get.return_value = {}
     client.indices.create.return_value = {"acknowledged": True}
     return client
@@ -52,7 +52,7 @@ def processor(monkeypatch, tmp_path, opensearch_mock) -> ServiceProcessor:
         ),
     )
     monkeypatch.setattr("app.db.os_client.file_utils.read_resource_file", lambda *args, **kwargs: {})
-    monkeypatch.setattr("opensearchpy.helpers.bulk", lambda *args, **kwargs: (1, []))
+    monkeypatch.setattr("opensearchpy.helpers.async_bulk", mock.AsyncMock(return_value=(1, [])))
     return ServiceProcessor(app_config, search_config)
 
 
@@ -86,18 +86,18 @@ def test_services_share_one_db_access(processor: ServiceProcessor) -> None:
 
 
 async def test_index_deleted_by_clean_service_is_recreated_by_index_service(
-    processor: ServiceProcessor, opensearch_mock: mock.Mock
+    processor: ServiceProcessor, opensearch_mock: mock.AsyncMock
 ) -> None:
     item = TestItemIndexData(
         test_item_id="1", launch_id="1", logs=[LogData(log_id="1", log_level=40000, message="error")]
     )
-    assert processor.index_service.db_access.index_test_items(PROJECT_ID, [item]).errors is False
+    assert (await processor.index_service.db_access.index_test_items(PROJECT_ID, [item])).errors is False
     opensearch_mock.indices.create.assert_not_called()
 
     await processor.clean_index_service.delete_index(PROJECT_ID)
     opensearch_mock.indices.get.side_effect = Exception("missing index")
 
-    assert processor.index_service.db_access.index_test_items(PROJECT_ID, [item]).errors is False
+    assert (await processor.index_service.db_access.index_test_items(PROJECT_ID, [item])).errors is False
     opensearch_mock.indices.create.assert_called_once()
 
 

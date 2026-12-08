@@ -83,7 +83,7 @@ class SuggestPatternsService:
         t_start = monotonic()
         exceptions_with_labels: dict[str, dict[str, int]] = {}
         all_exceptions = {}
-        for test_item in self.db_access.iter_items_by_issue_types(project_id, ALL_BASE_ISSUE_TYPES):
+        async for test_item in self.db_access.iter_items_by_issue_types(project_id, ALL_BASE_ISSUE_TYPES):
             issue_type = (test_item.issue_type or "").strip()
             if not issue_type:
                 continue

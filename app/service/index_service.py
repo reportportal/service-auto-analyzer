@@ -111,7 +111,7 @@ class IndexService:
         any_errors = False
 
         for project_id, test_items in project_test_items.items():
-            response = self.db_access.index_test_items(project_id, test_items)
+            response = await self.db_access.index_test_items(project_id, test_items)
             indexed_count += response.took  # `took` holds the number of indexed documents
             any_errors = any_errors or response.errors
 
@@ -181,7 +181,7 @@ class IndexService:
         failed_test_items: set[str] = set()
         defect_num = 0
         if history_updates:
-            response = self.db_access.update_issue_history(project_id, history_updates)
+            response = await self.db_access.update_issue_history(project_id, history_updates)
             defect_num = response.took
             if response.errors and not response.failed_ids:
                 # The whole request failed, e.g. the index does not exist, so nothing was updated

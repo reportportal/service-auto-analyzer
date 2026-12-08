@@ -1,8 +1,6 @@
 from pathlib import Path
 from unittest import mock
 
-from opensearchpy import OpenSearch
-
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemHistoryData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
@@ -56,14 +54,13 @@ def _make_search_config():
     )
 
 
-def test_train_uses_db_access_issue_history_query() -> None:
+async def test_train_uses_db_access_issue_history_query() -> None:
     search_cfg = _make_search_config()
     object_saver = mock.Mock()
     object_saver.get_folder_objects.return_value = []
     model_chooser = ModelChooser(APP_CONFIG, search_cfg, object_saver=object_saver)
 
-    mocked_opensearch = mock.Mock(spec=OpenSearch)
-    mocked_opensearch.indices = mock.Mock()
+    mocked_opensearch = mock.AsyncMock()
     mocked_opensearch.indices.get.return_value = {}
     os_client = OsClient(APP_CONFIG, os_client=mocked_opensearch)
 
@@ -100,12 +97,12 @@ def test_train_uses_db_access_issue_history_query() -> None:
         issue_history=history,
     )
 
-    def fake_scan(_client, query, **_kwargs):
+    async def fake_scan(_client, query, **_kwargs):
         # OpenSearch returns only the requested source fields
         source = test_item.model_dump()
         yield {"_index": "rp_123", "_id": "1001", "_source": {field: source[field] for field in query["_source"]}}
 
-    with mock.patch("opensearchpy.helpers.scan", side_effect=fake_scan) as scan_mock:
+    with mock.patch("opensearchpy.helpers.async_scan", new=mock.Mock(side_effect=fake_scan)) as scan_mock:
         training = DefectTypeModelTraining(
             APP_CONFIG,
             search_cfg,
@@ -117,7 +114,7 @@ def test_train_uses_db_access_issue_history_query() -> None:
             "_train_several_times",
             return_value=([0.1], [0.1], True, 0.0),
         ) as train_mock:
-            data_size, _ = training.train(TrainInfo(model_type=ModelType.defect_type, project=123))
+            data_size, _ = await training.train(TrainInfo(model_type=ModelType.defect_type, project=123))
 
     # Each of 2 logs gives one positive "pb" entry and one history negative "ab" entry
     assert data_size == 4
@@ -127,7 +124,7 @@ def test_train_uses_db_access_issue_history_query() -> None:
     assert args[0] is mocked_opensearch
     expected_index = get_test_item_index_name(123, APP_CONFIG.esProjectIndexPrefix)
     assert kwargs["index"] == expected_index
-    mocked_opensearch.indices.get.assert_called_once_with(index=expected_index)
+    mocked_opensearch.indices.get.assert_awaited_once_with(index=expected_index)
 
     issue_history_query = kwargs["query"]
     assert issue_history_query["query"]["nested"]["path"] == "issue_history"

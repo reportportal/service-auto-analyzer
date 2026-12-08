@@ -17,8 +17,6 @@ from typing import Any, Callable
 from unittest import mock
 
 import pytest
-from opensearchpy import OpenSearch
-from opensearchpy.client import IndicesClient
 
 from app.commons.model.clustering import ClusterResult, LaunchInfoForClustering
 from app.commons.model.launch_objects import Launch, Log, TestItem
@@ -39,8 +37,8 @@ def test_data() -> dict:
 @pytest.fixture
 def mocked_opensearch_client() -> mock.Mock:
     """Create a mocked OpenSearch client instance."""
-    mock_client = mock.Mock(OpenSearch)
-    mock_client.indices = mock.Mock(IndicesClient)
+    # Not specced: the request methods of `AsyncOpenSearch` are wrapped, so a spec would make them synchronous mocks
+    mock_client = mock.AsyncMock()
 
     # Mock indices.get for index_exists checks
     mock_client.indices.get.return_value = {"rp_555": "exists"}
@@ -74,7 +72,7 @@ def cluster_service(mocked_opensearch_client: mock.Mock) -> ClusterService:
     return service
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_calls_correct_services(
     mock_bulk,
     cluster_service: ClusterService,
@@ -223,7 +221,7 @@ async def test_find_clusters_calls_correct_services(
     ), f"should have exactly 4 unique item IDs (6001, 6002, 6003, 6004), got {len(total_item_ids)}"
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_with_nonexistent_index(
     mock_bulk,
     cluster_service: ClusterService,
@@ -250,7 +248,7 @@ async def test_find_clusters_with_nonexistent_index(
     assert result.clusters, "Should return clusters even when index doesn't exist"
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_with_no_similar_items(
     mock_bulk,
     cluster_service: ClusterService,
@@ -305,7 +303,7 @@ async def test_find_clusters_with_no_similar_items(
         assert cluster.clusterMessage, "clusterMessage should not be empty"
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_with_for_update_mode(
     mock_bulk,
     cluster_service: ClusterService,
@@ -355,7 +353,7 @@ async def test_find_clusters_with_for_update_mode(
     assert isinstance(result.clusters, list), "result.clusters should be a list"
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_with_clean_numbers_mode(
     mock_bulk,
     cluster_service: ClusterService,
@@ -416,7 +414,7 @@ async def test_find_clusters_with_clean_numbers_mode(
     assert isinstance(result.clusters, list), "result.clusters should be a list"
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_verifies_bulk_chunk_size(
     mock_bulk,
     cluster_service: ClusterService,
@@ -504,7 +502,7 @@ def get_bulk_bodies(mock_bulk: mock.Mock) -> tuple[list[dict[str, Any]], list[di
     return log_bodies, merged_bodies
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_merges_small_logs_of_one_level(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
@@ -552,7 +550,7 @@ async def test_find_clusters_merges_small_logs_of_one_level(
     assert merged_logs[0]["cluster_with_numbers"] is True
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_creates_cluster_per_level_for_small_logs(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
@@ -575,7 +573,7 @@ async def test_find_clusters_creates_cluster_per_level_for_small_logs(
     assert [merged_log["log_level"] for merged_log in merged_logs] == [ERROR_LEVEL, FATAL_LEVEL]
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_drops_small_logs_of_level_with_big_log(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
@@ -601,7 +599,7 @@ async def test_find_clusters_drops_small_logs_of_level_with_big_log(
     assert merged_bodies == []
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_treats_similar_big_logs_of_one_item_as_one_log(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
@@ -621,7 +619,7 @@ async def test_find_clusters_treats_similar_big_logs_of_one_item_as_one_log(
     assert result.clusters[0].clusterMessage.startswith("Second big error log")
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_keeps_different_big_logs_of_one_item_apart(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
@@ -642,7 +640,7 @@ async def test_find_clusters_keeps_different_big_logs_of_one_item_apart(
     assert sorted(cluster.logIds for cluster in result.clusters) == [[7001], [7002]]
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_groups_same_logs_of_different_items(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
@@ -666,7 +664,7 @@ async def test_find_clusters_groups_same_logs_of_different_items(
     assert sorted(clusters[1].itemIds) == [6003, 6004]
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_searches_single_and_merged_logs_in_one_request(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
@@ -718,7 +716,7 @@ async def test_find_clusters_searches_single_and_merged_logs_in_one_request(
     assert [cluster.logIds for cluster in clusters] == [[7001], [7002, 7003]]
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_reuses_cluster_of_similar_merged_logs(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
@@ -804,7 +802,7 @@ BIG_LOG_WITH_NUMBERS = (
         ),
     ],
 )
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_respects_clean_numbers_in_cluster_message(
     mock_bulk,
     cluster_service: ClusterService,
@@ -831,7 +829,7 @@ async def test_find_clusters_respects_clean_numbers_in_cluster_message(
     assert log_bodies[0]["script"]["params"]["cluster_with_numbers"] is not clean_numbers
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_keeps_numbers_in_merged_logs_cluster_message(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
@@ -900,7 +898,7 @@ def build_found_log_response(cluster_id: str, message: str) -> dict[str, Any]:
     }
 
 
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_matches_responses_to_groups_across_batches(
     mock_bulk, mocked_opensearch_client: mock.Mock
 ) -> None:
@@ -956,7 +954,7 @@ PYTEST_FAILURE_TEMPLATE = (
 
 
 @pytest.mark.parametrize("clean_numbers", [True, False])
-@mock.patch("opensearchpy.helpers.bulk")
+@mock.patch("opensearchpy.helpers.async_bulk")
 async def test_find_clusters_groups_logs_which_differ_only_in_hex_addresses(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock, clean_numbers: bool
 ) -> None:

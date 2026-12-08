@@ -179,7 +179,7 @@ class BoostingHandler(AnalysisHandler):
             )
         return similar_hits
 
-    def _query_candidates_for_launch(
+    async def _query_candidates_for_launch(
         self,
         launch: Launch,
         request_items: list[TestItemIndexData],
@@ -205,7 +205,7 @@ class BoostingHandler(AnalysisHandler):
         similarity_filter = self._create_similarity_filter(launch.analyzerConfig)
         results: list[SearchResults] = [(request_item, []) for request_item in request_items]
         # Every group is filtered as it arrives, so only one batch of unfiltered responses is held at a time
-        for item_index, hits in self.db_access.iter_analysis_candidates(launch, request_items, max_batch_size):
+        async for item_index, hits in self.db_access.iter_analysis_candidates(launch, request_items, max_batch_size):
             request_item = request_items[item_index]
             results[item_index] = (
                 request_item,
@@ -263,13 +263,13 @@ class BoostingHandler(AnalysisHandler):
                 return best
         return None
 
-    def _analyze(
+    async def _analyze(
         self, context: AnalysisContext, items: list[TestItemIndexData]
     ) -> tuple[list[HandlerResult], list[TestItemIndexData]]:
         launch = context.launch
         stats = context.stats
         t_start = monotonic()
-        results_per_test_item = self._query_candidates_for_launch(launch, items)
+        results_per_test_item = await self._query_candidates_for_launch(launch, items)
         mean_processing_time = (monotonic() - t_start) / max(len(items), 1)
         candidates = self._to_candidates(launch, results_per_test_item, mean_processing_time)
         LOGGER.info("Collected %d candidates for analysis", len(candidates))

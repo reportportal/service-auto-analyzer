@@ -28,29 +28,29 @@ def build_cluster_test_item_info() -> TestItemInfo:
     return TestItemInfo(testItemId=0, clusterId=CLUSTER_ID, launchId=LAUNCH_ID, project=1)
 
 
-def test_cluster_request_item_is_found_in_the_cluster():
+async def test_cluster_request_item_is_found_in_the_cluster():
     """The request Test Item of a cluster is any found one, its identity fields are cleared."""
     found_hit = build_found_hit(7, [REQUEST_MESSAGE], AnalyzerConf(), {})
     db_access = mock.Mock(spec=DbAccess)
     db_access.find_cluster_item.return_value = found_hit.source
     service = SuggestService(mock.Mock(), APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access=db_access)
 
-    request_item, test_item_id_for_suggest = service._prepare_request_data(build_cluster_test_item_info())
+    request_item, test_item_id_for_suggest = await service._prepare_request_data(build_cluster_test_item_info())
 
-    db_access.find_cluster_item.assert_called_once_with(1, LAUNCH_ID, CLUSTER_ID)
+    db_access.find_cluster_item.assert_awaited_once_with(1, LAUNCH_ID, CLUSTER_ID)
     assert test_item_id_for_suggest == 7
     assert request_item is not None
     assert request_item.test_item_id == "0", "identity fields of the found Test Item should be cleared"
     assert request_item.logs == found_hit.source.logs
 
 
-def test_cluster_request_item_is_not_found():
+async def test_cluster_request_item_is_not_found():
     db_access = mock.Mock(spec=DbAccess)
     db_access.find_cluster_item.return_value = None
     service = SuggestService(mock.Mock(), APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access=db_access)
 
-    request_item, test_item_id_for_suggest = service._prepare_request_data(build_cluster_test_item_info())
+    request_item, test_item_id_for_suggest = await service._prepare_request_data(build_cluster_test_item_info())
 
-    db_access.find_cluster_item.assert_called_once_with(1, LAUNCH_ID, CLUSTER_ID)
+    db_access.find_cluster_item.assert_awaited_once_with(1, LAUNCH_ID, CLUSTER_ID)
     assert request_item is None
     assert test_item_id_for_suggest == 0

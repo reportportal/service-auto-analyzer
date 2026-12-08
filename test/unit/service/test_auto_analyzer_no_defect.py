@@ -27,7 +27,7 @@ from app.commons.model.test_item_index import TestItemIndexData
 from app.db.db_access import DbAccess
 from app.service.analysis.boosting_handler import split_no_defect_candidates
 from app.service.auto_analyzer_service import AutoAnalyzerService, prepare_request_items_for_launch
-from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
+from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG, async_iter
 from test.replies import payload
 
 TEST_CASE_HASH = 123
@@ -164,7 +164,7 @@ def build_service(hits: list[Hit[TestItemIndexData]], predictions: list[Any]) ->
         boosting_model if model_type is ModelType.auto_analysis else defect_type_model
     )
     db_access = mock.Mock(spec=DbAccess)
-    db_access.iter_analysis_candidates.return_value = iter([(0, hits)])
+    db_access.iter_analysis_candidates.return_value = async_iter([(0, hits)])
     namespace_finder = mock.Mock()
     namespace_finder.get_chosen_namespaces.return_value = {}
     service = AutoAnalyzerService(
@@ -233,27 +233,27 @@ def build_boosting_context(launch: Launch) -> AnalysisContext:
     return AnalysisContext(launch=launch, stats=stats, chosen_namespaces={})
 
 
-def test_boosting_handler_passes_on_items_without_positive_predictions():
+async def test_boosting_handler_passes_on_items_without_positive_predictions():
     hits = [build_found_hit(2, "pb001", "2026-10-01 10:00:00")]
     service, _ = build_service(hits, [REJECTED])
     launch = build_launch(1)
     items = prepare_request_items_for_launch(launch)
     context = build_boosting_context(launch)
 
-    results, remaining = service.chain.handle(context, items)
+    results, remaining = await service.chain.handle(context, items)
 
     assert results == []
     assert [item.test_item_id for item in remaining] == ["1"]
     assert context.stats.errors_count == 0
 
 
-def test_boosting_handler_records_prediction_errors_and_drops_the_item():
+async def test_boosting_handler_records_prediction_errors_and_drops_the_item():
     hits = [build_found_hit(2, "pb001", "2026-10-01 10:00:00")]
     service, _ = build_service(hits, [RuntimeError("prediction failed")])
     launch = build_launch(1)
     context = build_boosting_context(launch)
 
-    results, remaining = service.chain.handle(context, prepare_request_items_for_launch(launch))
+    results, remaining = await service.chain.handle(context, prepare_request_items_for_launch(launch))
 
     assert results == []
     assert remaining == []
@@ -261,12 +261,12 @@ def test_boosting_handler_records_prediction_errors_and_drops_the_item():
     assert context.stats.errors == ["RuntimeError: prediction failed\n"]
 
 
-def test_boosting_handler_reports_its_name_in_results():
+async def test_boosting_handler_reports_its_name_in_results():
     hits = [build_found_hit(2, "pb001", "2026-10-01 10:00:00")]
     service, _ = build_service(hits, [ACCEPTED])
     launch = build_launch(1)
 
-    results, _ = service.chain.handle(build_boosting_context(launch), prepare_request_items_for_launch(launch))
+    results, _ = await service.chain.handle(build_boosting_context(launch), prepare_request_items_for_launch(launch))
 
     assert [(result.result.testItem, result.result.issueType, result.handler) for result in results] == [
         (1, "pb001", "boosting")

@@ -32,11 +32,12 @@ The result is the same as of scoring every matching Test Item.
 
 import hashlib
 import json
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
 from time import monotonic
-from typing import Any, Iterable, Iterator, Optional, Sequence, TypeVar
+from typing import Any, AsyncGenerator, AsyncIterator, Iterable, Iterator, Optional, Sequence, TypeVar
 
 from sqlalchemy import (
     CTE,
@@ -44,8 +45,6 @@ from sqlalchemy import (
     Boolean,
     ColumnElement,
     CompoundSelect,
-    Connection,
-    Engine,
     Float,
     Integer,
     Result,
@@ -77,6 +76,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY, TIMESTAMP, aggregate_order_by, array
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from typing_extensions import Unpack
 
 from app.commons import logging
@@ -176,7 +176,7 @@ from app.utils.date_utils import is_date_only, parse_datetime
 LOGGER = logging.getLogger("analyzerApp.pgDbAccess")
 
 MAX_STATEMENT_PARAMETERS = 30_000
-"""Maximum number of bound parameters in one statement, PostgreSQL protocol allows 65535, pg8000 less."""
+"""Maximum number of bound parameters in one statement, asyncpg allows 32767."""
 
 MAX_ARRAY_LENGTH = 10_000
 """Maximum number of values in one array parameter."""
@@ -632,21 +632,22 @@ class PgDbAccess(DbAccess):
     analysis_query_builder: AutoAnalysisQueryBuilder
     suggest_query_builder: SuggestQueryBuilder
     error_hash_query_builder: ErrorHashQueryBuilder
-    _engine: Optional[Engine]
+    _engine: Optional[AsyncEngine]
 
     def __init__(
         self,
         app_config: ApplicationConfig,
         search_cfg: Optional[SearchConfig] = None,
         *,
-        engine: Optional[Engine] = None,
+        engine: Optional[AsyncEngine] = None,
     ) -> None:
         """Initialize the data access.
 
         :param app_config: Application configuration
         :param search_cfg: Search configuration; defaults are used if not provided, which is enough for writes and
                            deletes only
-        :param engine: Optional engine with the schema created; the shared engine of the process is used by default
+        :param engine: Optional engine with the schema created, the caller disposes it; the shared engine of the
+                       loop is used by default
         """
         self.app_config = app_config
         self.search_cfg = search_cfg or SearchConfig()
@@ -657,12 +658,29 @@ class PgDbAccess(DbAccess):
         self.error_hash_query_builder = ErrorHashQueryBuilder(self.search_cfg)
         self._engine = engine
 
-    @property
-    def engine(self) -> Engine:
-        """The engine, created with the schema on the first use."""
+    async def _get_engine(self) -> AsyncEngine:
+        """Get the engine, the shared one is created with the schema on the first use."""
+        if self._engine is not None:
+            return self._engine
+        return await pg_client.get_engine(self.app_config)
+
+    @asynccontextmanager
+    async def _connect(self) -> AsyncIterator[AsyncConnection]:
+        """Open a connection without a transaction of its own, for reads."""
+        engine = await self._get_engine()
+        async with engine.connect() as connection:
+            yield connection
+
+    @asynccontextmanager
+    async def _begin(self) -> AsyncIterator[AsyncConnection]:
+        """Open a connection in a transaction, which is committed when the block exits without an error."""
+        engine = await self._get_engine()
+        async with engine.begin() as connection:
+            yield connection
+
+    async def aclose(self) -> None:
         if self._engine is None:
-            self._engine = pg_client.get_engine(self.app_config)
-        return self._engine
+            await pg_client.dispose_engine(self.app_config)
 
     # Row conversion
 
@@ -718,8 +736,8 @@ class PgDbAccess(DbAccess):
         }
 
     @staticmethod
-    def _insert_rows(connection: Connection, row_type: type[Base], rows: list[dict[str, Any]]) -> None:
-        """Insert rows with multi-row statements: pg8000 runs a statement per row in `executemany`.
+    async def _insert_rows(connection: AsyncConnection, row_type: type[Base], rows: list[dict[str, Any]]) -> None:
+        """Insert rows with multi-row statements, one round trip per statement instead of one per row.
 
         :param connection: Connection in a transaction
         :param row_type: The mapped class of the table
@@ -729,13 +747,13 @@ class PgDbAccess(DbAccess):
             return
         rows_per_statement = max(MAX_STATEMENT_PARAMETERS // len(rows[0]), 1)
         for chunk in _chunks(rows, rows_per_statement):
-            connection.execute(insert(get_table(row_type)).values(list(chunk)))
+            await connection.execute(insert(get_table(row_type)).values(list(chunk)))
 
     # Contents, signatures and term statistics
 
     @staticmethod
-    def _change_term_stats(
-        connection: Connection,
+    async def _change_term_stats(
+        connection: AsyncConnection,
         table: Table,
         id_column_name: str,
         project_id: int,
@@ -756,13 +774,13 @@ class PgDbAccess(DbAccess):
         if not ids:
             return
         for chunk in _chunks(sorted(ids), MAX_ARRAY_LENGTH):
-            connection.execute(build_term_stats_change(table, id_column_name, project_id, chunk, sources, sign))
+            await connection.execute(build_term_stats_change(table, id_column_name, project_id, chunk, sources, sign))
         if sign < 0:
-            connection.execute(build_empty_term_stats_delete(project_id))
+            await connection.execute(build_empty_term_stats_delete(project_id))
 
-    def _store_rows_by_hash(
+    async def _store_rows_by_hash(
         self,
-        connection: Connection,
+        connection: AsyncConnection,
         table: Table,
         hash_column_name: str,
         id_column_name: str,
@@ -785,14 +803,14 @@ class PgDbAccess(DbAccess):
         id_column = table.c[id_column_name]
         ids: dict[str, int] = {}
 
-        def find(hashes: Sequence[str]) -> None:
+        async def find(hashes: Sequence[str]) -> None:
             for chunk in _chunks(hashes, MAX_ARRAY_LENGTH):
                 query = select(hash_column, id_column).where(
                     table.c.project_id == project_id, _any_of(hash_column, chunk)
                 )
-                ids.update((str(row_hash), int(row_id)) for row_hash, row_id in _rows(connection.execute(query)))
+                ids.update((str(row_hash), int(row_id)) for row_hash, row_id in _rows(await connection.execute(query)))
 
-        find(sorted(rows))
+        await find(sorted(rows))
         missing = [row_hash for row_hash in sorted(rows) if row_hash not in ids]
         if not missing:
             return ids
@@ -805,16 +823,16 @@ class PgDbAccess(DbAccess):
                 .on_conflict_do_nothing(index_elements=[table.c.project_id, hash_column])
                 .returning(hash_column, id_column)
             )
-            for row_hash, row_id in _rows(connection.execute(statement)):
+            for row_hash, row_id in _rows(await connection.execute(statement)):
                 ids[str(row_hash)] = int(row_id)
                 new_ids.append(int(row_id))
         # Rows another transaction inserted meanwhile
-        find([row_hash for row_hash in missing if row_hash not in ids])
-        self._change_term_stats(connection, table, id_column_name, project_id, new_ids, sources, 1)
+        await find([row_hash for row_hash in missing if row_hash not in ids])
+        await self._change_term_stats(connection, table, id_column_name, project_id, new_ids, sources, 1)
         return ids
 
-    def _store_contents(
-        self, connection: Connection, project_id: int, contents: Iterable[ContentData]
+    async def _store_contents(
+        self, connection: AsyncConnection, project_id: int, contents: Iterable[ContentData]
     ) -> dict[str, int]:
         """Store contents the project does not have yet.
 
@@ -835,12 +853,12 @@ class PgDbAccess(DbAccess):
                 }
         if not rows:
             return {}
-        return self._store_rows_by_hash(
+        return await self._store_rows_by_hash(
             connection, CONTENT_TABLE, "content_hash", "content_id", project_id, rows, CONTENT_TERM_STAT_SOURCES
         )
 
-    def _store_signatures(
-        self, connection: Connection, project_id: int, signatures: Iterable[SignatureData]
+    async def _store_signatures(
+        self, connection: AsyncConnection, project_id: int, signatures: Iterable[SignatureData]
     ) -> dict[str, int]:
         """Store signatures the project does not have yet.
 
@@ -862,7 +880,7 @@ class PgDbAccess(DbAccess):
                 }
         if not rows:
             return {}
-        return self._store_rows_by_hash(
+        return await self._store_rows_by_hash(
             connection,
             SIGNATURE_TABLE,
             "signature_hash",
@@ -873,7 +891,9 @@ class PgDbAccess(DbAccess):
         )
 
     @staticmethod
-    def _find_garbage(connection: Connection, project_id: int, item_condition: ColumnElement[bool]) -> Garbage:
+    async def _find_garbage(
+        connection: AsyncConnection, project_id: int, item_condition: ColumnElement[bool]
+    ) -> Garbage:
         """Find signatures and contents of Test Items to delete or to replace.
 
         :param connection: Connection in a transaction
@@ -886,17 +906,17 @@ class PgDbAccess(DbAccess):
         signature_query = (
             select(ITEM_TABLE.c.signature_id).distinct().where(ITEM_TABLE.c.project_id == project_id, item_condition)
         )
-        garbage.signature_ids.update(_int_set(connection.execute(signature_query)))
+        garbage.signature_ids.update(_int_set(await connection.execute(signature_query)))
         for table in (LOG_TABLE, MERGED_LOG_TABLE):
             content_query = (
                 select(table.c.content_id)
                 .distinct()
                 .where(table.c.project_id == project_id, table.c.test_item_id.in_(item_ids))
             )
-            garbage.content_ids.update(_int_set(connection.execute(content_query)))
+            garbage.content_ids.update(_int_set(await connection.execute(content_query)))
         return garbage
 
-    def _collect_garbage(self, connection: Connection, project_id: int, garbage: Garbage) -> None:
+    async def _collect_garbage(self, connection: AsyncConnection, project_id: int, garbage: Garbage) -> None:
         """Delete signatures and contents which nothing refers to anymore, with their terms in term statistics.
 
         :param connection: Connection in a transaction
@@ -913,12 +933,12 @@ class PgDbAccess(DbAccess):
                 _any_id_of(SIGNATURE_TABLE.c.signature_id, chunk),
                 not_(used),
             )
-            unused = sorted(_int_set(connection.execute(unused_query)))
+            unused = sorted(_int_set(await connection.execute(unused_query)))
             if unused:
-                self._change_term_stats(
+                await self._change_term_stats(
                     connection, SIGNATURE_TABLE, "signature_id", project_id, unused, SIGNATURE_TERM_STAT_SOURCES, -1
                 )
-                connection.execute(
+                await connection.execute(
                     delete(SIGNATURE_TABLE).where(
                         SIGNATURE_TABLE.c.project_id == project_id, _any_id_of(SIGNATURE_TABLE.c.signature_id, unused)
                     )
@@ -941,18 +961,20 @@ class PgDbAccess(DbAccess):
                 _any_id_of(CONTENT_TABLE.c.content_id, chunk),
                 *[not_(reference) for reference in references],
             )
-            unused = sorted(_int_set(connection.execute(unused_query)))
+            unused = sorted(_int_set(await connection.execute(unused_query)))
             if unused:
-                self._change_term_stats(
+                await self._change_term_stats(
                     connection, CONTENT_TABLE, "content_id", project_id, unused, CONTENT_TERM_STAT_SOURCES, -1
                 )
-                connection.execute(
+                await connection.execute(
                     delete(CONTENT_TABLE).where(
                         CONTENT_TABLE.c.project_id == project_id, _any_id_of(CONTENT_TABLE.c.content_id, unused)
                     )
                 )
 
-    def _refresh_signatures(self, connection: Connection, project_id: int, test_item_ids: Sequence[str]) -> None:
+    async def _refresh_signatures(
+        self, connection: AsyncConnection, project_id: int, test_item_ids: Sequence[str]
+    ) -> None:
         """Update signatures of Test Items which logs were removed.
 
         :param connection: Connection in a transaction
@@ -980,11 +1002,11 @@ class PgDbAccess(DbAccess):
         )
         signatures: dict[str, SignatureData] = {
             str(test_item_id): SignatureData.create(content_ids, name, test_case_hash)
-            for test_item_id, name, test_case_hash, content_ids in _rows(connection.execute(query))
+            for test_item_id, name, test_case_hash, content_ids in _rows(await connection.execute(query))
         }
         if not signatures:
             return
-        signature_ids = self._store_signatures(connection, project_id, signatures.values())
+        signature_ids = await self._store_signatures(connection, project_id, signatures.values())
         rows = [
             (test_item_id, signature_ids[signature.signature_hash]) for test_item_id, signature in signatures.items()
         ]
@@ -992,7 +1014,7 @@ class PgDbAccess(DbAccess):
             changes = values(column("test_item_id", Text), column("signature_id", BigInteger), name="u").data(
                 list(chunk)
             )
-            connection.execute(
+            await connection.execute(
                 update(ITEM_TABLE)
                 .where(ITEM_TABLE.c.project_id == project_id, ITEM_TABLE.c.test_item_id == changes.c.test_item_id)
                 .values(signature_id=changes.c.signature_id)
@@ -1078,8 +1100,8 @@ class PgDbAccess(DbAccess):
             )
         return union_all(*parts)
 
-    def _fetch_items(
-        self, connection: Connection, project_id: int, test_item_ids: Sequence[str], selection: FieldSelection
+    async def _fetch_items(
+        self, connection: AsyncConnection, project_id: int, test_item_ids: Sequence[str], selection: FieldSelection
     ) -> dict[str, StoredItem]:
         """Read Test Items with their nested objects, one query per `esChunkNumber` Test Items.
 
@@ -1093,7 +1115,9 @@ class PgDbAccess(DbAccess):
         for chunk in _chunks(test_item_ids, self.app_config.esChunkNumber):
             contents: dict[int, dict[str, Any]] = {}
             items: list[StoredItem] = []
-            for kind, payload in _rows(connection.execute(self._build_fetch_query(project_id, chunk, selection))):
+            for kind, payload in _rows(
+                await connection.execute(self._build_fetch_query(project_id, chunk, selection))
+            ):
                 data = json.loads(payload) if isinstance(payload, str) else payload
                 if kind == FETCHED_CONTENT:
                     contents[int(data.pop("content_id"))] = data
@@ -1112,9 +1136,9 @@ class PgDbAccess(DbAccess):
                 stored[item.fields["test_item_id"]] = item
         return stored
 
-    def _iter_items(
+    async def _iter_items(
         self, project_id: int, condition: ColumnElement[bool], selection: FieldSelection
-    ) -> Iterator[TestItemIndexData]:
+    ) -> AsyncGenerator[TestItemIndexData, None]:
         """Iterate over all Test Items of the project which meet the condition, page by page.
 
         Every page is read with its own connection, so no connection is held while the caller processes Test Items.
@@ -1122,7 +1146,7 @@ class PgDbAccess(DbAccess):
         :param project_id: The project identifier
         :param condition: Condition on the Test Item table
         :param selection: Fields to read
-        :return: Iterator of Test Items in the order of their identifiers
+        :return: Async iterator of Test Items in the order of their identifiers
         """
         last_id: Optional[str] = None
         while True:
@@ -1135,11 +1159,11 @@ class PgDbAccess(DbAccess):
                 .order_by(ITEM_TABLE.c.test_item_id)
                 .limit(self.app_config.esChunkNumber)
             )
-            with self.engine.connect() as connection:
-                test_item_ids: list[str] = list(connection.execute(query).scalars())
+            async with self._connect() as connection:
+                test_item_ids: list[str] = list((await connection.execute(query)).scalars())
                 if not test_item_ids:
                     return
-                stored = self._fetch_items(connection, project_id, test_item_ids, selection)
+                stored = await self._fetch_items(connection, project_id, test_item_ids, selection)
             for test_item_id in test_item_ids:
                 if test_item_id in stored:
                     yield stored[test_item_id].to_model(selection)
@@ -1147,7 +1171,9 @@ class PgDbAccess(DbAccess):
 
     # Writes
 
-    def _index_chunk(self, connection: Connection, project_id: int, chunk: Sequence[TestItemIndexData]) -> None:
+    async def _index_chunk(
+        self, connection: AsyncConnection, project_id: int, chunk: Sequence[TestItemIndexData]
+    ) -> None:
         """Replace Test Items with the given ones.
 
         :param connection: Connection in a transaction
@@ -1156,12 +1182,12 @@ class PgDbAccess(DbAccess):
         """
         test_item_ids = [item.test_item_id for item in chunk]
         item_condition = _any_of(ITEM_TABLE.c.test_item_id, test_item_ids)
-        garbage = self._find_garbage(connection, project_id, item_condition)
+        garbage = await self._find_garbage(connection, project_id, item_condition)
         log_contents = [[ContentData.of_log(log) for log in item.logs or []] for item in chunk]
         merged_contents = [
             ContentData.of_merged_log(merged) for item in chunk for merged in item.merged_small_logs or []
         ]
-        content_ids = self._store_contents(
+        content_ids = await self._store_contents(
             connection, project_id, [content for contents in log_contents for content in contents] + merged_contents
         )
         item_content_ids = [[content_ids[content.content_hash] for content in contents] for contents in log_contents]
@@ -1169,9 +1195,9 @@ class PgDbAccess(DbAccess):
             SignatureData.create(ids, item.test_item_name, item.test_case_hash)
             for item, ids in zip(chunk, item_content_ids)
         ]
-        signature_ids = self._store_signatures(connection, project_id, signatures)
-        connection.execute(delete(ITEM_TABLE).where(ITEM_TABLE.c.project_id == project_id, item_condition))
-        self._insert_rows(
+        signature_ids = await self._store_signatures(connection, project_id, signatures)
+        await connection.execute(delete(ITEM_TABLE).where(ITEM_TABLE.c.project_id == project_id, item_condition))
+        await self._insert_rows(
             connection,
             TestItemRow,
             [
@@ -1179,12 +1205,12 @@ class PgDbAccess(DbAccess):
                 for item, signature in zip(chunk, signatures)
             ],
         )
-        self._insert_rows(
+        await self._insert_rows(
             connection,
             LogRow,
             [row for item, ids in zip(chunk, item_content_ids) for row in self._log_rows(project_id, item, ids)],
         )
-        self._insert_rows(
+        await self._insert_rows(
             connection,
             MergedLogRow,
             [
@@ -1193,7 +1219,7 @@ class PgDbAccess(DbAccess):
                 for row in self._merged_log_rows(project_id, item.test_item_id, item.merged_small_logs, content_ids)
             ],
         )
-        self._insert_rows(
+        await self._insert_rows(
             connection,
             IssueHistoryRow,
             [
@@ -1203,9 +1229,9 @@ class PgDbAccess(DbAccess):
             ],
         )
         if garbage:
-            self._collect_garbage(connection, project_id, garbage)
+            await self._collect_garbage(connection, project_id, garbage)
 
-    def index_test_items(self, project_id: str | int, test_items: list[TestItemIndexData]) -> BulkResponse:
+    async def index_test_items(self, project_id: str | int, test_items: list[TestItemIndexData]) -> BulkResponse:
         if not test_items:
             return BulkResponse(took=0, errors=False)
         project = int(project_id)
@@ -1216,8 +1242,8 @@ class PgDbAccess(DbAccess):
         t_start = monotonic()
         for chunk in _chunks(unique_items, self.app_config.esChunkNumber):
             try:
-                with self.engine.begin() as connection:
-                    self._index_chunk(connection, project, chunk)
+                async with self._begin() as connection:
+                    await self._index_chunk(connection, project, chunk)
                 succeeded += len(chunk)
             except Exception as exc:  # pylint: disable=broad-except
                 LOGGER.exception(f"Failed to index {len(chunk)} test items of project {project}", exc_info=exc)
@@ -1226,13 +1252,15 @@ class PgDbAccess(DbAccess):
         return BulkResponse(took=succeeded, errors=bool(failed_ids), failed_ids=failed_ids)
 
     @staticmethod
-    def _get_existing_ids(connection: Connection, project_id: int, test_item_ids: Sequence[str]) -> set[str]:
+    async def _get_existing_ids(
+        connection: AsyncConnection, project_id: int, test_item_ids: Sequence[str]
+    ) -> set[str]:
         query = select(ITEM_TABLE.c.test_item_id).where(
             ITEM_TABLE.c.project_id == project_id, _any_of(ITEM_TABLE.c.test_item_id, list(test_item_ids))
         )
-        return set(connection.execute(query).scalars())
+        return set((await connection.execute(query)).scalars())
 
-    def update_issue_history(self, project_id: str | int, updates: list[TestItemHistoryData]) -> BulkResponse:
+    async def update_issue_history(self, project_id: str | int, updates: list[TestItemHistoryData]) -> BulkResponse:
         if not updates:
             return BulkResponse(took=0, errors=False)
         project = int(project_id)
@@ -1241,7 +1269,7 @@ class PgDbAccess(DbAccess):
         for chunk in _chunks(updates, self.app_config.esChunkNumber):
             test_item_ids = list(dict.fromkeys(entry.test_item_id for entry in chunk))
             try:
-                with self.engine.begin() as connection:
+                async with self._begin() as connection:
                     positions_query = (
                         select(ITEM_TABLE.c.test_item_id, func.coalesce(func.max(HISTORY_TABLE.c.position), -1))
                         .select_from(
@@ -1258,7 +1286,7 @@ class PgDbAccess(DbAccess):
                     )
                     last_positions: dict[str, int] = {
                         str(test_item_id): int(position)
-                        for test_item_id, position in _rows(connection.execute(positions_query))
+                        for test_item_id, position in _rows(await connection.execute(positions_query))
                     }
                     history_rows: list[dict[str, Any]] = []
                     current: dict[str, TestItemHistoryData] = {}
@@ -1271,8 +1299,8 @@ class PgDbAccess(DbAccess):
                         position = last_positions[entry.test_item_id]
                         history_rows.append(self._history_row(project, entry.test_item_id, position, entry))
                         current[entry.test_item_id] = entry
-                    self._update_current_issue_types(connection, project, current)
-                    self._insert_rows(connection, IssueHistoryRow, history_rows)
+                    await self._update_current_issue_types(connection, project, current)
+                    await self._insert_rows(connection, IssueHistoryRow, history_rows)
                 succeeded += len(history_rows)
                 failed_ids.extend(chunk_failed)
             except Exception as exc:  # pylint: disable=broad-except
@@ -1283,8 +1311,8 @@ class PgDbAccess(DbAccess):
         return BulkResponse(took=succeeded, errors=bool(failed_ids), failed_ids=failed_ids)
 
     @staticmethod
-    def _update_current_issue_types(
-        connection: Connection, project_id: int, current: dict[str, TestItemHistoryData]
+    async def _update_current_issue_types(
+        connection: AsyncConnection, project_id: int, current: dict[str, TestItemHistoryData]
     ) -> None:
         if not current:
             return
@@ -1294,14 +1322,14 @@ class PgDbAccess(DbAccess):
             updates = values(
                 column("test_item_id", Text), column("issue_type", Text), column("is_auto_analyzed", Boolean), name="u"
             ).data([(test_item_id, entry.issue_type, entry.is_auto_analyzed) for test_item_id, entry in chunk])
-            connection.execute(
+            await connection.execute(
                 update(ITEM_TABLE)
                 .where(ITEM_TABLE.c.project_id == project_id, ITEM_TABLE.c.test_item_id == updates.c.test_item_id)
                 .values(issue_type=updates.c.issue_type, is_auto_analyzed=updates.c.is_auto_analyzed)
             )
 
-    def _replace_merged_logs(
-        self, connection: Connection, project_id: int, updates: dict[str, MergedLogsClusterData]
+    async def _replace_merged_logs(
+        self, connection: AsyncConnection, project_id: int, updates: dict[str, MergedLogsClusterData]
     ) -> None:
         """Replace merged small logs of Test Items.
 
@@ -1317,18 +1345,18 @@ class PgDbAccess(DbAccess):
                 MERGED_LOG_TABLE.c.project_id == project_id, _any_of(MERGED_LOG_TABLE.c.test_item_id, test_item_ids)
             )
         )
-        garbage = Garbage(content_ids=_int_set(connection.execute(old_contents)))
-        content_ids = self._store_contents(
+        garbage = Garbage(content_ids=_int_set(await connection.execute(old_contents)))
+        content_ids = await self._store_contents(
             connection,
             project_id,
             [ContentData.of_merged_log(merged) for update in updates.values() for merged in update.merged_small_logs],
         )
-        connection.execute(
+        await connection.execute(
             delete(MERGED_LOG_TABLE).where(
                 MERGED_LOG_TABLE.c.project_id == project_id, _any_of(MERGED_LOG_TABLE.c.test_item_id, test_item_ids)
             )
         )
-        self._insert_rows(
+        await self._insert_rows(
             connection,
             MergedLogRow,
             [
@@ -1338,9 +1366,9 @@ class PgDbAccess(DbAccess):
             ],
         )
         if garbage:
-            self._collect_garbage(connection, project_id, garbage)
+            await self._collect_garbage(connection, project_id, garbage)
 
-    def update_cluster_info(
+    async def update_cluster_info(
         self,
         project_id: str | int,
         updates: list[LogClusterData],
@@ -1357,8 +1385,8 @@ class PgDbAccess(DbAccess):
         failed_ids: list[str] = []
         for chunk in _chunks(updates, batch_size):
             try:
-                with self.engine.begin() as connection:
-                    existing = self._get_existing_ids(
+                async with self._begin() as connection:
+                    existing = await self._get_existing_ids(
                         connection, project, list(dict.fromkeys(update.test_item_id for update in chunk))
                     )
                     rows = [
@@ -1372,7 +1400,7 @@ class PgDbAccess(DbAccess):
                         for update in chunk
                         if update.test_item_id in existing
                     ]
-                    self._update_log_clusters(connection, project, rows)
+                    await self._update_log_clusters(connection, project, rows)
                 succeeded += len(rows)
                 failed_ids.extend(update.test_item_id for update in chunk if update.test_item_id not in existing)
             except Exception as exc:  # pylint: disable=broad-except
@@ -1380,10 +1408,10 @@ class PgDbAccess(DbAccess):
                 failed_ids.extend(update.test_item_id for update in chunk)
         for merged_chunk in _chunks(merged_updates or [], batch_size):
             try:
-                with self.engine.begin() as connection:
+                async with self._begin() as connection:
                     latest = {update.test_item_id: update for update in merged_chunk}
-                    existing = self._get_existing_ids(connection, project, list(latest))
-                    self._replace_merged_logs(
+                    existing = await self._get_existing_ids(connection, project, list(latest))
+                    await self._replace_merged_logs(
                         connection,
                         project,
                         {test_item_id: update for test_item_id, update in latest.items() if test_item_id in existing},
@@ -1400,8 +1428,8 @@ class PgDbAccess(DbAccess):
         return BulkResponse(took=succeeded, errors=bool(failed_ids), failed_ids=failed_ids)
 
     @staticmethod
-    def _update_log_clusters(
-        connection: Connection, project_id: int, rows: list[tuple[str, str, str, str, bool]]
+    async def _update_log_clusters(
+        connection: AsyncConnection, project_id: int, rows: list[tuple[str, str, str, str, bool]]
     ) -> None:
         rows_per_statement = MAX_STATEMENT_PARAMETERS // 5
         for chunk in _chunks(rows, rows_per_statement):
@@ -1413,7 +1441,7 @@ class PgDbAccess(DbAccess):
                 column("cluster_with_numbers", Boolean),
                 name="u",
             ).data(list(chunk))
-            connection.execute(
+            await connection.execute(
                 update(LOG_TABLE)
                 .where(
                     LOG_TABLE.c.project_id == project_id,
@@ -1429,23 +1457,23 @@ class PgDbAccess(DbAccess):
 
     # Deletes
 
-    def delete_index(self, project_id: str | int) -> bool:
+    async def delete_index(self, project_id: str | int) -> bool:
         project = int(project_id)
         LOGGER.info(f"Deleting all test items of project {project}")
         try:
-            with self.engine.begin() as connection:
-                result = connection.execute(delete(ITEM_TABLE).where(ITEM_TABLE.c.project_id == project))
+            async with self._begin() as connection:
+                result = await connection.execute(delete(ITEM_TABLE).where(ITEM_TABLE.c.project_id == project))
                 for table in (SIGNATURE_TABLE, CONTENT_TABLE, TERM_STAT_TABLE):
-                    connection.execute(delete(table).where(table.c.project_id == project))
+                    await connection.execute(delete(table).where(table.c.project_id == project))
             # As an OpenSearch index which does not exist, a project without data is not deleted
             return result.rowcount > 0
         except Exception as exc:  # pylint: disable=broad-except
             LOGGER.exception(f"Failed to delete test items of project {project}", exc_info=exc)
             return False
 
-    def _clean_up_items(
+    async def _clean_up_items(
         self,
-        connection: Connection,
+        connection: AsyncConnection,
         project_id: int,
         test_item_ids: Sequence[str],
         removed_log_ids: Sequence[str],
@@ -1463,14 +1491,14 @@ class PgDbAccess(DbAccess):
         signatures_query = (
             select(ITEM_TABLE.c.signature_id).distinct().where(ITEM_TABLE.c.project_id == project_id, item_condition)
         )
-        garbage.signature_ids.update(_int_set(connection.execute(signatures_query)))
+        garbage.signature_ids.update(_int_set(await connection.execute(signatures_query)))
         item_logs = exists().where(
             LOG_TABLE.c.project_id == ITEM_TABLE.c.project_id, LOG_TABLE.c.test_item_id == ITEM_TABLE.c.test_item_id
         )
-        connection.execute(
+        await connection.execute(
             delete(ITEM_TABLE).where(ITEM_TABLE.c.project_id == project_id, item_condition, not_(item_logs))
         )
-        merged_result = connection.execute(
+        merged_result = await connection.execute(
             delete(MERGED_LOG_TABLE)
             .where(
                 MERGED_LOG_TABLE.c.project_id == project_id,
@@ -1488,13 +1516,13 @@ class PgDbAccess(DbAccess):
             )
             .scalar_subquery()
         )
-        connection.execute(
+        await connection.execute(
             update(ITEM_TABLE).where(ITEM_TABLE.c.project_id == project_id, item_condition).values(log_count=log_count)
         )
-        self._refresh_signatures(connection, project_id, test_item_ids)
-        self._collect_garbage(connection, project_id, garbage)
+        await self._refresh_signatures(connection, project_id, test_item_ids)
+        await self._collect_garbage(connection, project_id, garbage)
 
-    def delete_logs_by_ids(self, project_id: str | int, log_ids: list[str]) -> int:
+    async def delete_logs_by_ids(self, project_id: str | int, log_ids: list[str]) -> int:
         if not log_ids:
             return 0
         project = int(project_id)
@@ -1504,8 +1532,8 @@ class PgDbAccess(DbAccess):
         changed = 0
         for chunk in _chunks(unique_log_ids, self.app_config.esChunkNumber):
             try:
-                with self.engine.begin() as connection:
-                    result = connection.execute(
+                async with self._begin() as connection:
+                    result = await connection.execute(
                         delete(LOG_TABLE)
                         .where(LOG_TABLE.c.project_id == project, _any_of(LOG_TABLE.c.log_id, chunk))
                         .returning(LOG_TABLE.c.test_item_id, LOG_TABLE.c.content_id)
@@ -1514,46 +1542,46 @@ class PgDbAccess(DbAccess):
                     test_item_ids = sorted({test_item_id for test_item_id, _ in removed})
                     if test_item_ids:
                         garbage = Garbage(content_ids={content_id for _, content_id in removed})
-                        self._clean_up_items(connection, project, test_item_ids, chunk, garbage)
+                        await self._clean_up_items(connection, project, test_item_ids, chunk, garbage)
                 changed += len(test_item_ids)
             except Exception as exc:  # pylint: disable=broad-except
                 LOGGER.exception(f"Failed to delete logs of project {project}", exc_info=exc)
         LOGGER.info(f"Deleted logs from {changed} test items in {round(monotonic() - t_start, 2)} sec")
         return changed
 
-    def _delete_items_by(self, project_id: int, condition: ColumnElement[bool]) -> int:
+    async def _delete_items_by(self, project_id: int, condition: ColumnElement[bool]) -> int:
         try:
-            with self.engine.begin() as connection:
-                garbage = self._find_garbage(connection, project_id, condition)
-                result = connection.execute(delete(ITEM_TABLE).where(ITEM_TABLE.c.project_id == project_id, condition))
+            async with self._begin() as connection:
+                garbage = await self._find_garbage(connection, project_id, condition)
+                result = await connection.execute(
+                    delete(ITEM_TABLE).where(ITEM_TABLE.c.project_id == project_id, condition)
+                )
                 if garbage:
-                    self._collect_garbage(connection, project_id, garbage)
+                    await self._collect_garbage(connection, project_id, garbage)
             return result.rowcount
         except Exception as exc:  # pylint: disable=broad-except
             LOGGER.exception(f"Failed to delete test items of project {project_id}", exc_info=exc)
             return 0
 
-    def delete_test_items(self, project_id: str | int, test_item_ids: list[str]) -> int:
+    async def delete_test_items(self, project_id: str | int, test_item_ids: list[str]) -> int:
         if not test_item_ids:
             return 0
         project = int(project_id)
         ids = [str(test_item_id) for test_item_id in test_item_ids]
-        deleted = sum(
-            self._delete_items_by(project, _any_of(ITEM_TABLE.c.test_item_id, chunk))
-            for chunk in _chunks(ids, self.app_config.esChunkNumber)
-        )
+        deleted = 0
+        for chunk in _chunks(ids, self.app_config.esChunkNumber):
+            deleted += await self._delete_items_by(project, _any_of(ITEM_TABLE.c.test_item_id, chunk))
         LOGGER.info(f"Deleted {deleted} test items of project {project}")
         return deleted
 
-    def delete_by_launch_ids(self, project_id: str | int, launch_ids: list[str]) -> int:
+    async def delete_by_launch_ids(self, project_id: str | int, launch_ids: list[str]) -> int:
         if not launch_ids:
             return 0
         project = int(project_id)
         ids = [str(launch_id) for launch_id in launch_ids]
-        deleted = sum(
-            self._delete_items_by(project, _any_of(ITEM_TABLE.c.launch_id, chunk))
-            for chunk in _chunks(ids, self.app_config.esChunkNumber)
-        )
+        deleted = 0
+        for chunk in _chunks(ids, self.app_config.esChunkNumber):
+            deleted += await self._delete_items_by(project, _any_of(ITEM_TABLE.c.launch_id, chunk))
         LOGGER.info(f"Deleted {deleted} test items of {len(launch_ids)} launches of project {project}")
         return deleted
 
@@ -1566,7 +1594,7 @@ class PgDbAccess(DbAccess):
             return None
         return start, end
 
-    def delete_by_launch_start_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
+    async def delete_by_launch_start_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
         interval = self._parse_interval(start_date, end_date)
         if interval is None:
             return 0
@@ -1577,17 +1605,17 @@ class PgDbAccess(DbAccess):
             end_condition = launch_start_time < end + timedelta(days=1)
         else:
             end_condition = launch_start_time <= end
-        return self._delete_items_by(int(project_id), and_(launch_start_time >= start, end_condition))
+        return await self._delete_items_by(int(project_id), and_(launch_start_time >= start, end_condition))
 
-    def delete_by_log_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
+    async def delete_by_log_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
         interval = self._parse_interval(start_date, end_date)
         if interval is None:
             return 0
         start, end = interval
         project = int(project_id)
         try:
-            with self.engine.begin() as connection:
-                result = connection.execute(
+            async with self._begin() as connection:
+                result = await connection.execute(
                     delete(LOG_TABLE)
                     .where(LOG_TABLE.c.project_id == project, LOG_TABLE.c.log_time.between(start, end))
                     .returning(LOG_TABLE.c.test_item_id, LOG_TABLE.c.log_id, LOG_TABLE.c.content_id)
@@ -1597,7 +1625,7 @@ class PgDbAccess(DbAccess):
                     for test_item_id, log_id, content_id in _rows(result)
                 ]
                 if removed:
-                    self._clean_up_items(
+                    await self._clean_up_items(
                         connection,
                         project,
                         sorted({test_item_id for test_item_id, _, _ in removed}),
@@ -1611,8 +1639,8 @@ class PgDbAccess(DbAccess):
 
     # Term queries
 
-    def _build_term_queries(
-        self, connection: Connection, project_id: int, requests: Sequence[TermRequest]
+    async def _build_term_queries(
+        self, connection: AsyncConnection, project_id: int, requests: Sequence[TermRequest]
     ) -> list[TermQuery]:
         """Build term queries of the terms stored contents of the project have, as `more_like_this` does.
 
@@ -1634,7 +1662,9 @@ class PgDbAccess(DbAccess):
                 [request.stat_field for request in requests],
                 self.text_search_config,
             )
-            for ordinal, stat_field, lexeme, frequency, first_position, doc_count in _rows(connection.execute(query)):
+            for ordinal, stat_field, lexeme, frequency, first_position, doc_count in _rows(
+                await connection.execute(query)
+            ):
                 if int(ordinal) == 0:
                     totals[str(stat_field)] = int(doc_count)
                     continue
@@ -1652,9 +1682,9 @@ class PgDbAccess(DbAccess):
 
     # Similar Test Item searches
 
-    def _prepare_item_searches(
+    async def _prepare_item_searches(
         self,
-        connection: Connection,
+        connection: AsyncConnection,
         project_id: int,
         requests: Sequence[tuple[TestItemIndexData, ItemSearchOptions]],
     ) -> list[Optional[ItemSearch]]:
@@ -1697,7 +1727,7 @@ class PgDbAccess(DbAccess):
                     "1",
                 )
             )
-        term_queries = iter(self._build_term_queries(connection, project_id, term_requests))
+        term_queries = iter(await self._build_term_queries(connection, project_id, term_requests))
 
         searches: list[Optional[ItemSearch]] = []
         for (request_item, options), selection in zip(requests, selections):
@@ -1794,8 +1824,8 @@ class PgDbAccess(DbAccess):
                 )
         return parts
 
-    def _find_matches(
-        self, connection: Connection, project_id: int, states: Sequence[SearchState]
+    async def _find_matches(
+        self, connection: AsyncConnection, project_id: int, states: Sequence[SearchState]
     ) -> tuple[dict[int, SignatureMatch], Optional[datetime]]:
         """Find log contents which match request logs and signatures with them, of all searches at once.
 
@@ -1856,7 +1886,7 @@ class PgDbAccess(DbAccess):
                         func.max(type_coerce(ITEM_TABLE.c.start_time, TIMESTAMP)),
                     ).where(ITEM_TABLE.c.project_id == project_id)
                 )
-            for row in _rows(connection.execute(union_all(*parts))):
+            for row in _rows(await connection.execute(union_all(*parts))):
                 kind = row[0]
                 if kind == MATCHED_CONTENT:
                     _, position, clause_index, content_id, content_score = row[:5]
@@ -2129,10 +2159,10 @@ class PgDbAccess(DbAccess):
         return self._select_best_items(search, candidates)
 
     @staticmethod
-    def _add_found_items(
-        connection: Connection, query: CompoundSelect[Unpack[tuple[Any, ...]]], states: dict[int, SearchState]
+    async def _add_found_items(
+        connection: AsyncConnection, query: CompoundSelect[Unpack[tuple[Any, ...]]], states: dict[int, SearchState]
     ) -> None:
-        for position, test_item_id, score, start_time in _rows(connection.execute(query)):
+        for position, test_item_id, score, start_time in _rows(await connection.execute(query)):
             states[int(position)].found[str(test_item_id)] = FoundItem(str(test_item_id), float(score), start_time)
 
     @staticmethod
@@ -2163,8 +2193,8 @@ class PgDbAccess(DbAccess):
                 )
         return classes
 
-    def _find_best_items(
-        self, connection: Connection, states: Sequence[SearchState], latest_start: Optional[datetime]
+    async def _find_best_items(
+        self, connection: AsyncConnection, states: Sequence[SearchState], latest_start: Optional[datetime]
     ) -> None:
         """Find the best Test Items of the signatures, the same ones as of scoring every Test Item of them.
 
@@ -2223,11 +2253,11 @@ class PgDbAccess(DbAccess):
             if rows:
                 queries.append(self._build_signature_items_query(search, rows, classes, later_items))
             if queries:
-                self._add_found_items(connection, union_all(*queries), by_position)
+                await self._add_found_items(connection, union_all(*queries), by_position)
             pending = [state for state in pending if state.offset < len(state.signatures)]
 
-    def _build_item_hits(
-        self, connection: Connection, project_id: int, states: Sequence[SearchState]
+    async def _build_item_hits(
+        self, connection: AsyncConnection, project_id: int, states: Sequence[SearchState]
     ) -> dict[int, list[Hit[TestItemIndexData]]]:
         """Read found Test Items of all searches and build hits with the best logs per request log in inner hits.
 
@@ -2243,7 +2273,7 @@ class PgDbAccess(DbAccess):
             for state in states
         }
         test_item_ids = sorted({item.test_item_id for items in best.values() for item in items})
-        stored = self._fetch_items(connection, project_id, test_item_ids, ITEM_SEARCH_LOAD_FIELDS)
+        stored = await self._fetch_items(connection, project_id, test_item_ids, ITEM_SEARCH_LOAD_FIELDS)
         results: dict[int, list[Hit[TestItemIndexData]]] = {}
         for state in states:
             hits = []
@@ -2272,8 +2302,8 @@ class PgDbAccess(DbAccess):
             results[state.position] = hits
         return results
 
-    def _run_item_searches(
-        self, connection: Connection, project_id: int, searches: Sequence[tuple[int, ItemSearch]]
+    async def _run_item_searches(
+        self, connection: AsyncConnection, project_id: int, searches: Sequence[tuple[int, ItemSearch]]
     ) -> dict[int, list[Hit[TestItemIndexData]]]:
         """Run searches with the same options together, see the module docstring.
 
@@ -2290,7 +2320,7 @@ class PgDbAccess(DbAccess):
         results: dict[int, list[Hit[TestItemIndexData]]] = {position: [] for position, _ in searches}
         if not states:
             return results
-        signatures, latest_start = self._find_matches(connection, project_id, states)
+        signatures, latest_start = await self._find_matches(connection, project_id, states)
         states = [state for state in states if state.matched and len(state.matched) >= state.search.min_clauses]
         if not states:
             return results
@@ -2302,11 +2332,11 @@ class PgDbAccess(DbAccess):
         for has_origin in (True, False):
             group = [state for state in states if (state.search.origin is not None) is has_origin]
             if group:
-                self._find_best_items(connection, group, latest_start)
-        results.update(self._build_item_hits(connection, project_id, states))
+                await self._find_best_items(connection, group, latest_start)
+        results.update(await self._build_item_hits(connection, project_id, states))
         return results
 
-    def _search_items(
+    async def _search_items(
         self, project_id: int, requests: Sequence[tuple[TestItemIndexData, ItemSearchOptions]]
     ) -> list[Optional[list[Hit[TestItemIndexData]]]]:
         """Search for Test Items similar to each request one, requests with the same options are searched together.
@@ -2317,15 +2347,15 @@ class PgDbAccess(DbAccess):
         """
         if not requests:
             return []
-        with self.engine.connect() as connection:
-            searches = self._prepare_item_searches(connection, project_id, requests)
+        async with self._connect() as connection:
+            searches = await self._prepare_item_searches(connection, project_id, requests)
             groups: dict[int, list[tuple[int, ItemSearch]]] = {}
             for position, ((_, options), search) in enumerate(zip(requests, searches)):
                 if search is not None:
                     groups.setdefault(id(options), []).append((position, search))
             found: dict[int, list[Hit[TestItemIndexData]]] = {}
             for group in groups.values():
-                found.update(self._run_item_searches(connection, project_id, group))
+                found.update(await self._run_item_searches(connection, project_id, group))
         return [found[position] if search is not None else None for position, search in enumerate(searches)]
 
     def _build_constraints(self, query: dict[str, Any]) -> dict[str, Any]:
@@ -2337,7 +2367,9 @@ class PgDbAccess(DbAccess):
         append_aa_ma_boosts(query, self.search_cfg)
         return query
 
-    def search_for_similar_logs(self, search_req: SearchLogs, log_messages: list[str]) -> list[Hit[TestItemIndexData]]:
+    async def search_for_similar_logs(
+        self, search_req: SearchLogs, log_messages: list[str]
+    ) -> list[Hit[TestItemIndexData]]:
         # The OpenSearch query requires an error log of the found Test Item only: its "more like this" clauses are
         # optional, as the nested `bool` has a filter, they only score logs, and the scroll does not keep the score.
         # Found Test Items are filtered by similarity in `SearchService`.
@@ -2355,7 +2387,7 @@ class PgDbAccess(DbAccess):
             ITEM_TABLE.c.test_item_id != str(search_req.itemId),
             error_logs,
         )
-        return [Hit[TestItemIndexData](source=item) for item in self._iter_items(project, condition, ALL_FIELDS)]
+        return [Hit[TestItemIndexData](source=item) async for item in self._iter_items(project, condition, ALL_FIELDS)]
 
     def _suggest_options(self, test_item_info: TestItemInfo) -> ItemSearchOptions:
         constraints = add_constraints_for_launches_into_query_suggest({}, test_item_info, self.launch_boost)
@@ -2368,15 +2400,15 @@ class PgDbAccess(DbAccess):
             constraints=self._build_constraints(constraints),
         )
 
-    def find_similar_items_for_suggest(
+    async def find_similar_items_for_suggest(
         self, test_item_info: TestItemInfo, request_item: TestItemIndexData
     ) -> list[Hit[TestItemIndexData]]:
-        results = self._search_items(
+        results = await self._search_items(
             int(test_item_info.project), [(request_item, self._suggest_options(test_item_info))]
         )
         return results[0] or []
 
-    def find_cluster_item(
+    async def find_cluster_item(
         self, project_id: str | int, launch_id: str | int, cluster_id: str | int
     ) -> Optional[TestItemIndexData]:
         project = int(project_id)
@@ -2396,31 +2428,35 @@ class PgDbAccess(DbAccess):
             .limit(1)
         )
         selection = FieldSelection.parse(TEST_ITEM_SOURCE_FIELDS + [LOGS_PATH])
-        with self.engine.connect() as connection:
-            test_item_id = connection.execute(query).scalar()
+        async with self._connect() as connection:
+            test_item_id = (await connection.execute(query)).scalar()
             if test_item_id is None:
                 return None
-            stored = self._fetch_items(connection, project, [test_item_id], selection)
+            stored = await self._fetch_items(connection, project, [test_item_id], selection)
         item = stored.get(test_item_id)
         return item.to_model(selection) if item else None
 
-    def iter_items_by_issue_types(
+    async def iter_items_by_issue_types(
         self, project_id: str | int, issue_types: Iterable[str]
-    ) -> Iterator[TestItemIndexData]:
+    ) -> AsyncIterator[TestItemIndexData]:
         conditions = [ITEM_TABLE.c.issue_type.ilike(f"{issue_type}%") for issue_type in issue_types]
         if not conditions:
-            return iter(())
+            return
         selection = FieldSelection.parse(["launch_id", "test_item_id", LOGS_PATH, "issue_type"])
-        return self._iter_items(int(project_id), or_(*conditions), selection)
+        async with aclosing(self._iter_items(int(project_id), or_(*conditions), selection)) as items:
+            async for item in items:
+                yield item
 
-    def iter_items_with_issue_history(
+    async def iter_items_with_issue_history(
         self, project_id: str | int, fields: Sequence[str]
-    ) -> Iterator[TestItemIndexData]:
+    ) -> AsyncIterator[TestItemIndexData]:
         history = exists().where(
             HISTORY_TABLE.c.project_id == ITEM_TABLE.c.project_id,
             HISTORY_TABLE.c.test_item_id == ITEM_TABLE.c.test_item_id,
         )
-        return self._iter_items(int(project_id), history, FieldSelection.parse(fields))
+        async with aclosing(self._iter_items(int(project_id), history, FieldSelection.parse(fields))) as items:
+            async for item in items:
+                yield item
 
     # Clustering
 
@@ -2554,12 +2590,14 @@ class PgDbAccess(DbAccess):
             .order_by(top_items.c.item_rank, log_hits.c.rn)
         )
 
-    def _run_cluster_query(self, connection: Connection, query: Optional[AnySelect], merged: bool) -> list[ClusterHit]:
+    async def _run_cluster_query(
+        self, connection: AsyncConnection, query: Optional[AnySelect], merged: bool
+    ) -> list[ClusterHit]:
         if query is None:
             return []
         path = MERGED_LOGS_PATH if merged else LOGS_PATH
         found: dict[str, dict[str, Any]] = {}
-        for row in connection.execute(query).mappings():
+        for row in (await connection.execute(query)).mappings():
             hit = found.setdefault(
                 row["test_item_id"],
                 {
@@ -2577,12 +2615,12 @@ class PgDbAccess(DbAccess):
             )
         return [ClusterHit.model_validate(hit) for hit in found.values()]
 
-    def find_cluster_candidates(
+    async def find_cluster_candidates(
         self, launch_info: LaunchInfoForClustering, requests: Sequence[tuple[ClusterLog, float]]
-    ) -> Iterator[list[ClusterHit]]:
+    ) -> AsyncIterator[list[ClusterHit]]:
         project = int(launch_info.project)
         for batch in _chunks(requests, self.search_cfg.AnalysisQueryBatchSize):
-            with self.engine.connect() as connection:
+            async with self._connect() as connection:
                 term_requests = []
                 for log, min_similarity in batch:
                     kind = ContentKind.MERGED_LOG if log.merged else ContentKind.LOG
@@ -2603,7 +2641,7 @@ class PgDbAccess(DbAccess):
                             "1",
                         )
                     )
-                term_queries = self._build_term_queries(connection, project, term_requests)
+                term_queries = await self._build_term_queries(connection, project, term_requests)
                 results = []
                 for position, (log, _) in enumerate(batch):
                     message_query = term_queries[position * 2]
@@ -2611,12 +2649,13 @@ class PgDbAccess(DbAccess):
                         term_queries[position * 2 + 1] if (log.data.found_exceptions or "").strip() else None
                     )
                     query = self._build_cluster_query(launch_info, log, message_query, exceptions_query)
-                    results.append(self._run_cluster_query(connection, query, log.merged))
-            yield from results
+                    results.append(await self._run_cluster_query(connection, query, log.merged))
+            for result in results:
+                yield result
 
     # Analysis
 
-    def find_items_by_error_hash(
+    async def find_items_by_error_hash(
         self,
         launch: Launch,
         request_items: Sequence[TestItemIndexData],
@@ -2632,7 +2671,7 @@ class PgDbAccess(DbAccess):
         selection = FieldSelection.parse(ERROR_HASH_SOURCE_FIELDS)
         results: list[list[Hit[TestItemIndexData]]] = []
         cache: dict[tuple[str, Optional[int]], list[Hit[TestItemIndexData]]] = {}
-        with self.engine.connect() as connection:
+        async with self._connect() as connection:
             for request_item in request_items:
                 if not request_item.error_hash or (same_test_case and not request_item.test_case_hash):
                     results.append([])
@@ -2656,8 +2695,8 @@ class PgDbAccess(DbAccess):
                         )
                         .limit(size)
                     )
-                    test_item_ids: list[str] = list(connection.execute(query).scalars())
-                    stored = self._fetch_items(connection, project, test_item_ids, selection)
+                    test_item_ids: list[str] = list((await connection.execute(query)).scalars())
+                    stored = await self._fetch_items(connection, project, test_item_ids, selection)
                     cache[key] = [
                         Hit[TestItemIndexData](source=stored[test_item_id].to_model(selection))
                         for test_item_id in test_item_ids
@@ -2679,14 +2718,14 @@ class PgDbAccess(DbAccess):
             size=ANALYSIS_QUERY_SIZE,
         )
 
-    def iter_analysis_candidates(
+    async def iter_analysis_candidates(
         self, launch: Launch, request_items: Sequence[TestItemIndexData], batch_size: int
-    ) -> Iterator[tuple[int, list[Hit[TestItemIndexData]]]]:
+    ) -> AsyncIterator[tuple[int, list[Hit[TestItemIndexData]]]]:
         options = self._analysis_options(launch)
         project = int(launch.project)
         for offset in range(0, len(request_items), max(batch_size, 1)):
             batch = request_items[offset : offset + max(batch_size, 1)]
-            results = self._search_items(project, [(request_item, options) for request_item in batch])
+            results = await self._search_items(project, [(request_item, options) for request_item in batch])
             for position, hits in enumerate(results):
                 if hits is not None:
                     yield offset + position, hits
@@ -2703,7 +2742,7 @@ class PgDbAccess(DbAccess):
             return self.analysis_query_builder
         raise ValueError(f"Incorrect model type {model_type}")
 
-    def find_similar_items_for_training(
+    async def find_similar_items_for_training(
         self, project_id: str | int, model_type: ModelType, requests: Sequence[tuple[TestItemIndexData, str]]
     ) -> list[list[Hit[TestItemIndexData]]]:
         project = int(project_id)
@@ -2724,5 +2763,5 @@ class PgDbAccess(DbAccess):
             search_requests.append((request_item, options))
         results: list[list[Hit[TestItemIndexData]]] = []
         for batch in _chunks(search_requests, self.search_cfg.AnalysisQueryBatchSize):
-            results.extend(hits or [] for hits in self._search_items(project, batch))
+            results.extend(hits or [] for hits in await self._search_items(project, batch))
         return results

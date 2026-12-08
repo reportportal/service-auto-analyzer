@@ -13,7 +13,7 @@
 #  limitations under the License.
 
 import json
-from typing import Any, Iterator
+from typing import Any, AsyncIterator
 from unittest import mock
 
 import pytest
@@ -27,7 +27,7 @@ from app.db.db_access import ClusterHit
 from app.db.os_client import OsClient
 from app.db.os_db_access import OsDbAccess
 from app.db.query_builder import ANALYSIS_QUERY_SIZE, AutoAnalysisQueryBuilder
-from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
+from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG, async_iter, collect
 
 PROJECT_ID = 42
 LAUNCH_ID = 7
@@ -82,7 +82,7 @@ def build_launch(**analyzer_config: Any) -> Launch:
 def batched_side_effect(groups_per_query: dict[int, list[Hit[TestItemIndexData]]]):
     """Make `msearch_batched` answer every query with the hits of the Test Item the query excludes as itself."""
 
-    def side_effect(_project_id, queries, _batch_size, *_args) -> Iterator[list[Hit[TestItemIndexData]]]:
+    async def side_effect(_project_id, queries, _batch_size, *_args) -> AsyncIterator[list[Hit[TestItemIndexData]]]:
         for query in queries:
             yield groups_per_query.get(get_request_item_id(query), [])
 
@@ -149,14 +149,14 @@ def get_bool_query(query: dict[str, Any]) -> dict[str, Any]:
         ),
     ],
 )
-def test_writes_and_deletes_are_delegated(
+async def test_writes_and_deletes_are_delegated(
     db_access, os_client, method, args, client_method, client_args, client_kwargs, result
 ):
     getattr(os_client, client_method).return_value = result
 
-    assert getattr(db_access, method)(*args) == result
+    assert await getattr(db_access, method)(*args) == result
 
-    getattr(os_client, client_method).assert_called_once_with(*client_args, **client_kwargs)
+    getattr(os_client, client_method).assert_awaited_once_with(*client_args, **client_kwargs)
 
 
 def test_default_search_config_is_used_for_writes_only_access(os_client):
@@ -168,8 +168,8 @@ def test_default_search_config_is_used_for_writes_only_access(os_client):
 # Log search
 
 
-def test_search_for_similar_logs(db_access, os_client):
-    os_client.search.return_value = iter([build_hit("1"), build_hit("2")])
+async def test_search_for_similar_logs(db_access, os_client):
+    os_client.search.return_value = async_iter([build_hit("1"), build_hit("2")])
     search_req = SearchLogs(
         launchId=LAUNCH_ID,
         launchName="Launch",
@@ -181,7 +181,7 @@ def test_search_for_similar_logs(db_access, os_client):
         logLines=-1,
     )
 
-    result = db_access.search_for_similar_logs(search_req, ["first error", "second error"])
+    result = await db_access.search_for_similar_logs(search_req, ["first error", "second error"])
 
     assert [hit.source.test_item_id for hit in result] == ["1", "2"]
     os_client.search.assert_called_once()
@@ -220,11 +220,11 @@ def get_primary_min_should_match(query: dict[str, Any]) -> str:
 
 
 @pytest.mark.parametrize("min_should_match, expected", [(0, "5<80%"), (95, "5<95%")])
-def test_find_similar_items_for_suggest(db_access, os_client, min_should_match, expected):
+async def test_find_similar_items_for_suggest(db_access, os_client, min_should_match, expected):
     hits = [build_hit("1")]
-    os_client.msearch_grouped.return_value = iter([hits])
+    os_client.msearch_grouped.return_value = async_iter([hits])
 
-    result = db_access.find_similar_items_for_suggest(
+    result = await db_access.find_similar_items_for_suggest(
         build_test_item_info(minShouldMatch=min_should_match), build_item("3", start_time="2025-01-01 00:00:00")
     )
 
@@ -244,23 +244,25 @@ def test_find_similar_items_for_suggest(db_access, os_client, min_should_match, 
     assert "nd*" not in json.dumps(query)
 
 
-def test_find_similar_items_for_suggest_without_logs(db_access, os_client):
-    assert db_access.find_similar_items_for_suggest(build_test_item_info(), build_item("3", with_logs=False)) == []
+async def test_find_similar_items_for_suggest_without_logs(db_access, os_client):
+    assert (
+        await db_access.find_similar_items_for_suggest(build_test_item_info(), build_item("3", with_logs=False)) == []
+    )
 
     os_client.msearch_grouped.assert_not_called()
 
 
-def test_find_similar_items_for_suggest_without_response(db_access, os_client):
-    os_client.msearch_grouped.return_value = iter([])
+async def test_find_similar_items_for_suggest_without_response(db_access, os_client):
+    os_client.msearch_grouped.return_value = async_iter([])
 
-    assert db_access.find_similar_items_for_suggest(build_test_item_info(), build_item("3")) == []
+    assert await db_access.find_similar_items_for_suggest(build_test_item_info(), build_item("3")) == []
 
 
-def test_find_cluster_item(db_access, os_client):
+async def test_find_cluster_item(db_access, os_client):
     item = build_item("5")
-    os_client.msearch_grouped.return_value = iter([[Hit[TestItemIndexData](source=item)]])
+    os_client.msearch_grouped.return_value = async_iter([[Hit[TestItemIndexData](source=item)]])
 
-    result = db_access.find_cluster_item(PROJECT_ID, LAUNCH_ID, 99)
+    result = await db_access.find_cluster_item(PROJECT_ID, LAUNCH_ID, 99)
 
     assert result == item
     os_client.search.assert_not_called()
@@ -276,19 +278,19 @@ def test_find_cluster_item(db_access, os_client):
 
 
 @pytest.mark.parametrize("groups", [[], [[]]])
-def test_find_cluster_item_not_found(db_access, os_client, groups):
-    os_client.msearch_grouped.return_value = iter(groups)
+async def test_find_cluster_item_not_found(db_access, os_client, groups):
+    os_client.msearch_grouped.return_value = async_iter(groups)
 
-    assert db_access.find_cluster_item(PROJECT_ID, LAUNCH_ID, 99) is None
+    assert await db_access.find_cluster_item(PROJECT_ID, LAUNCH_ID, 99) is None
 
 
 # Scrolls
 
 
-def test_iter_items_by_issue_types(db_access, os_client):
-    os_client.search.return_value = iter([build_hit("1"), build_hit("2")])
+async def test_iter_items_by_issue_types(db_access, os_client):
+    os_client.search.return_value = async_iter([build_hit("1"), build_hit("2")])
 
-    result = list(db_access.iter_items_by_issue_types(PROJECT_ID, ["pb", "ab"]))
+    result = await collect(db_access.iter_items_by_issue_types(PROJECT_ID, ["pb", "ab"]))
 
     assert [item.test_item_id for item in result] == ["1", "2"]
     os_client.search.assert_called_once()
@@ -304,10 +306,10 @@ def test_iter_items_by_issue_types(db_access, os_client):
     assert "should" not in query["query"]["bool"]
 
 
-def test_iter_items_with_issue_history(db_access, os_client):
-    os_client.search.return_value = iter([build_hit("1")])
+async def test_iter_items_with_issue_history(db_access, os_client):
+    os_client.search.return_value = async_iter([build_hit("1")])
 
-    result = list(db_access.iter_items_with_issue_history(PROJECT_ID, ("test_item_id", "issue_history")))
+    result = await collect(db_access.iter_items_with_issue_history(PROJECT_ID, ("test_item_id", "issue_history")))
 
     assert [item.test_item_id for item in result] == ["1"]
     os_client.search.assert_called_once()
@@ -334,17 +336,17 @@ def test_iter_items_with_issue_history(db_access, os_client):
             ),
             ["error"],
         ),
-        lambda dba: list(dba.iter_items_by_issue_types(PROJECT_ID, ["pb"])),
-        lambda dba: list(dba.iter_items_with_issue_history(PROJECT_ID, ("test_item_id",))),
+        lambda dba: collect(dba.iter_items_by_issue_types(PROJECT_ID, ["pb"])),
+        lambda dba: collect(dba.iter_items_with_issue_history(PROJECT_ID, ("test_item_id",))),
     ],
     ids=["search_for_similar_logs", "iter_items_by_issue_types", "iter_items_with_issue_history"],
 )
-def test_scroll_size_is_taken_from_app_config(os_client, read):
+async def test_scroll_size_is_taken_from_app_config(os_client, read):
     es_chunk_number = 500
     app_config = APP_CONFIG.model_copy(update={"esChunkNumber": es_chunk_number})
-    os_client.search.return_value = iter([])
+    os_client.search.return_value = async_iter([])
 
-    read(OsDbAccess(app_config, DEFAULT_SEARCH_CONFIG, os_client=os_client))
+    await read(OsDbAccess(app_config, DEFAULT_SEARCH_CONFIG, os_client=os_client))
 
     os_client.search.assert_called_once()
     assert os_client.search.call_args.args[1]["size"] == es_chunk_number
@@ -353,16 +355,16 @@ def test_scroll_size_is_taken_from_app_config(os_client, read):
 # Clustering
 
 
-def test_find_cluster_candidates(db_access, os_client):
+async def test_find_cluster_candidates(db_access, os_client):
     hits = [[], []]
-    os_client.msearch_batched.return_value = iter(hits)
+    os_client.msearch_batched.return_value = async_iter(hits)
     launch_info = LaunchInfoForClustering(
         launch=build_launch(), project=PROJECT_ID, numberOfLogLines=-1, forUpdate=False
     )
     first = ClusterLog.create("1", "first error message", build_log("11", "first error message"))
     second = ClusterLog.create("2", "second error message", build_log("21", "second error message"))
 
-    result = list(db_access.find_cluster_candidates(launch_info, [(first, 0.9), (second, 0.95)]))
+    result = await collect(db_access.find_cluster_candidates(launch_info, [(first, 0.9), (second, 0.95)]))
 
     assert result == hits
     os_client.msearch_batched.assert_called_once()
@@ -382,7 +384,7 @@ def test_find_cluster_candidates(db_access, os_client):
 
 
 @pytest.mark.parametrize("same_test_case", [True, False])
-def test_find_items_by_error_hash(db_access, os_client, same_test_case):
+async def test_find_items_by_error_hash(db_access, os_client, same_test_case):
     items = [
         build_item("1", error_hash="hash1", test_case_hash=11),
         build_item("2"),
@@ -390,14 +392,14 @@ def test_find_items_by_error_hash(db_access, os_client, same_test_case):
     ]
     found = {1: [build_hit("10")], 3: [build_hit("30"), build_hit("31")]}
 
-    def side_effect(_project_id, hash_queries, _batch_size, *_args):
+    async def side_effect(_project_id, hash_queries, _batch_size, *_args):
         for hash_query in hash_queries:
             error_hash = hash_query["query"]["bool"]["filter"][0]["term"]["error_hash"]
             yield found[int(error_hash[len("hash") :])]
 
     os_client.msearch_batched.side_effect = side_effect
 
-    result = db_access.find_items_by_error_hash(
+    result = await db_access.find_items_by_error_hash(
         build_launch(), items, size=3, same_test_case=same_test_case, batch_size=200
     )
 
@@ -423,8 +425,8 @@ def test_find_items_by_error_hash(db_access, os_client, same_test_case):
     ],
     ids=["without_error_hash", "without_test_case_hash"],
 )
-def test_find_items_by_error_hash_without_queries(db_access, os_client, items, same_test_case):
-    result = db_access.find_items_by_error_hash(
+async def test_find_items_by_error_hash_without_queries(db_access, os_client, items, same_test_case):
+    result = await db_access.find_items_by_error_hash(
         build_launch(), items, size=3, same_test_case=same_test_case, batch_size=200
     )
 
@@ -432,10 +434,10 @@ def test_find_items_by_error_hash_without_queries(db_access, os_client, items, s
     os_client.msearch_batched.assert_not_called()
 
 
-def test_find_items_by_error_hash_query(db_access, os_client):
-    os_client.msearch_batched.return_value = iter([[]])
+async def test_find_items_by_error_hash_query(db_access, os_client):
+    os_client.msearch_batched.return_value = async_iter([[]])
 
-    db_access.find_items_by_error_hash(
+    await db_access.find_items_by_error_hash(
         build_launch(),
         [build_item("1", error_hash="hash1", test_case_hash=11)],
         size=3,
@@ -451,12 +453,14 @@ def test_find_items_by_error_hash_query(db_access, os_client):
     ]
 
 
-def test_find_items_by_error_hash_keeps_alignment_without_responses(db_access, os_client):
+async def test_find_items_by_error_hash_keeps_alignment_without_responses(db_access, os_client):
     hit = build_hit("10")
-    os_client.msearch_batched.return_value = iter([[hit]])
+    os_client.msearch_batched.return_value = async_iter([[hit]])
     items = [build_item("1", error_hash="hash1"), build_item("2", error_hash="hash2")]
 
-    result = db_access.find_items_by_error_hash(build_launch(), items, size=20, same_test_case=False, batch_size=2)
+    result = await db_access.find_items_by_error_hash(
+        build_launch(), items, size=20, same_test_case=False, batch_size=2
+    )
 
     assert result == [[hit], []]
 
@@ -464,7 +468,7 @@ def test_find_items_by_error_hash_keeps_alignment_without_responses(db_access, o
 # Auto-analysis
 
 
-def test_iter_analysis_candidates(db_access, os_client):
+async def test_iter_analysis_candidates(db_access, os_client):
     items = [build_item("1"), build_item("2", with_logs=False), build_item("3")]
     found = {1: [build_hit("10")], 3: [build_hit("30")]}
     os_client.msearch_batched.side_effect = batched_side_effect(found)
@@ -472,7 +476,7 @@ def test_iter_analysis_candidates(db_access, os_client):
     candidates = db_access.iter_analysis_candidates(build_launch(analyzerMode="ALL"), items, 5)
 
     os_client.msearch_batched.assert_not_called()
-    assert list(candidates) == [(0, found[1]), (2, found[3])]
+    assert await collect(candidates) == [(0, found[1]), (2, found[3])]
     os_client.msearch_batched.assert_called_once()
     project_id, queries, batch_size = os_client.msearch_batched.call_args.args
     assert project_id == PROJECT_ID
@@ -498,12 +502,12 @@ def test_analysis_query_size():
         ({"minShouldMatch": 90, "allMessagesShouldMatch": True}, "5<90%", "100%"),
     ],
 )
-def test_iter_analysis_candidates_options(
+async def test_iter_analysis_candidates_options(
     db_access, os_client, analyzer_config, expected_min_should_match, expected_min_logs_to_match
 ):
     os_client.msearch_batched.side_effect = batched_side_effect({})
 
-    list(db_access.iter_analysis_candidates(build_launch(**analyzer_config), [build_item("1")], 5))
+    await collect(db_access.iter_analysis_candidates(build_launch(**analyzer_config), [build_item("1")], 5))
 
     queries = os_client.msearch_batched.call_args.args[1]
     assert len(queries) == 1
@@ -511,8 +515,10 @@ def test_iter_analysis_candidates_options(
     assert get_bool_query(queries[0])["must"][0]["bool"]["minimum_should_match"] == expected_min_logs_to_match
 
 
-def test_iter_analysis_candidates_without_queries(db_access, os_client):
-    assert list(db_access.iter_analysis_candidates(build_launch(), [build_item("1", with_logs=False)], 5)) == []
+async def test_iter_analysis_candidates_without_queries(db_access, os_client):
+    assert (
+        await collect(db_access.iter_analysis_candidates(build_launch(), [build_item("1", with_logs=False)], 5)) == []
+    )
 
     os_client.msearch_batched.assert_not_called()
 
@@ -553,7 +559,9 @@ def test_get_searched_log_indices(db_access, number_of_log_lines):
         ),
     ],
 )
-def test_find_similar_items_for_training(db_access, os_client, model_type, filters_no_defect, expected_launch_boosts):
+async def test_find_similar_items_for_training(
+    db_access, os_client, model_type, filters_no_defect, expected_launch_boosts
+):
     found = {1: [build_hit("10")], 3: [build_hit("30")]}
     os_client.msearch_batched.side_effect = batched_side_effect(found)
     requests = [
@@ -562,7 +570,7 @@ def test_find_similar_items_for_training(db_access, os_client, model_type, filte
         (build_item("3"), "pb001"),
     ]
 
-    result = db_access.find_similar_items_for_training(PROJECT_ID, model_type, requests)
+    result = await db_access.find_similar_items_for_training(PROJECT_ID, model_type, requests)
 
     assert result == [found[1], [], found[3]]
     os_client.msearch_batched.assert_called_once()
@@ -584,6 +592,6 @@ def test_find_similar_items_for_training(db_access, os_client, model_type, filte
     assert {"term": {"issue_type": "pb001"}} not in get_bool_query(first_query)["must_not"]
 
 
-def test_find_similar_items_for_training_with_incorrect_model_type(db_access):
+async def test_find_similar_items_for_training_with_incorrect_model_type(db_access):
     with pytest.raises(ValueError):
-        db_access.find_similar_items_for_training(PROJECT_ID, ModelType.defect_type, [(build_item("1"), "")])
+        await db_access.find_similar_items_for_training(PROJECT_ID, ModelType.defect_type, [(build_item("1"), "")])

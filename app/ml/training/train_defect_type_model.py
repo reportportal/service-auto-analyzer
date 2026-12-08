@@ -278,13 +278,13 @@ class DefectTypeModelTraining:
         self.model_chooser = model_chooser
         self.model_class = model_class if model_class else CustomDefectTypeModel
 
-    def _query_data(
+    async def _query_data(
         self, projects: list[int], stat_data_storage: Optional[DefaultDict[str, dict[str, Any]]]
     ) -> list[TrainingEntry[str]]:
         data: list[TrainingEntry[str]] = []
         start_time = monotonic()
         for project in projects:
-            for test_item in self.db_access.iter_items_with_issue_history(project, ITEM_FIELDS_TO_RETRIEVE):
+            async for test_item in self.db_access.iter_items_with_issue_history(project, ITEM_FIELDS_TO_RETRIEVE):
                 data.extend(build_entries_from_item(test_item))
 
         LOGGER.debug(f"Data gathered: {len(data)}")
@@ -308,7 +308,7 @@ class DefectTypeModelTraining:
     ) -> tuple[list[float], list[float], bool, float]:
         return train_several_times(new_model, label, data, random_states, self.baseline_model)
 
-    def train(self, project_info: TrainInfo) -> tuple[int, dict[str, dict[str, Any]]]:
+    async def train(self, project_info: TrainInfo) -> tuple[int, dict[str, dict[str, Any]]]:
         start_time = monotonic()
         model_name = f'{project_info.model_type.name}_model_{datetime.now().strftime("%Y-%m-%d")}'
         if self.search_cfg.GlobalDefectTypeModelFolder:
@@ -329,7 +329,7 @@ class DefectTypeModelTraining:
         projects = [project_info.project]
         if project_info.additional_projects:
             projects.extend(project_info.additional_projects)
-        data = remove_conflicting_entries(self._query_data(projects, train_log_info))
+        data = remove_conflicting_entries(await self._query_data(projects, train_log_info))
         train_data = balance_data(data)
 
         LOGGER.debug(f"Loaded data for model training {project_info.model_type.name}")

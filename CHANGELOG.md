@@ -21,10 +21,15 @@
 - Matched logs of a found Test Item, including the request and relevant logs of a suggestion, are chosen by a log match score calculated by the analyzer instead of the OpenSearch score: it favors long matching logs over equal short ones and tolerates reworded messages, by @HardNorth
 - `esScore` of a suggestion is the sum of log match scores of all pairs of request and found logs, multiplied by 100 and rounded down, instead of the OpenSearch score: the analyzer doesn't read search engine scores anymore, by @HardNorth
 - Log fields which are read, but never searched, are not indexed in new indices: they are only stored, which makes indices smaller and indexing faster, by @HardNorth
+- Database and object storage access is asynchronous: every worker process runs one event loop for its whole life and still processes one request at a time; OpenSearch is accessed with `AsyncOpenSearch`, PostgreSQL with `asyncpg` driver, OpenDAL datastore types with its async operator, by @HardNorth
+- `s3` datastore type uses `aiobotocore` client instead of `boto3`, by @HardNorth
+- `ES_TURN_OFF_SSL_VERIFICATION` config parameter turns off SSL certificates verification of the `aiohttp` based OpenSearch client, instead of switching the connection class, by @HardNorth
 ### Deprecated
+- `minio` datastore type, use `s3` instead: `minio` is the `s3` type with the defaults of the MinIO container, by @HardNorth
 - `FILESYSTEM_DEFAULT_PATH` config parameter, use `DATASTORE_PATH` instead: it's used only if `DATASTORE_PATH` is not set. A deployment which sets a shared `DATASTORE_PATH` together with `FILESYSTEM_DEFAULT_PATH` for the analyzer must set the analyzer's `DATASTORE_PATH` to the old `FILESYSTEM_DEFAULT_PATH` value, otherwise the analyzer doesn't see the data it saved before, by @HardNorth
 ### Removed
 - `flask`, `flask-cors` and `Flask-WTF` dependencies, by @HardNorth
+- `minio` and `boto3` dependencies, the MinIO client: `minio` datastore type is served by the `s3` client, by @HardNorth
 - Unused `unique_id`, `logs.message_words_number`, `logs.found_exceptions_extended`, `logs.paths`, `logs.message_lines` and `logs.message_for_clustering` fields are not stored in indices anymore, by @HardNorth
 ### Fixed
 - With `DISABLE_TRAIN=true` the `train` queue had no consumer and could grow forever, now its messages are discarded, by @HardNorth

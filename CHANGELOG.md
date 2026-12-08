@@ -9,11 +9,12 @@
 - `ANALYZER_WORKERS`, `ANALYZER_TRAIN_WORKERS`, `ANALYZER_MAX_QUEUED_TASKS` and `ANALYZER_MAX_QUEUED_BYTES` config parameters, by @HardNorth
 - `ANALYZER_WORKERS=0` or `ANALYZER_TRAIN_WORKERS=0` stops consuming the queue, so two instances can split the `all` and `train` queues between them, by @HardNorth
 - `DATASTORE_PATH` config parameter for the `filesystem` datastore type, the same as in other ReportPortal services, by @HardNorth
+- PostgreSQL storage of indexed Test Items as an alternative to OpenSearch, switched with the `RP_DB_TYPE` config parameter and configured with the same `RP_DB_HOST`, `RP_DB_PORT`, `RP_DB_USER`, `RP_DB_PASS` and `RP_DB_NAME` parameters as ReportPortal API service: the analyzer creates its own schema (`RP_DB_SCHEMA`, `analyzer` by default) with tables shared by all projects, and searches them with PostgreSQL full-text search, by @HardNorth
 ### Changed
 - Auto-analysis runs as a chain of handlers, each of which analyzes the Test Items it can and passes the rest on, by @HardNorth
 - AMQP message processing moved to an asyncio coordinator on `aio-pika`: a hung task restarts only the worker which runs it, by @HardNorth
 - `index`, `analyze` and `namespace_finder` requests with launches of several projects are split and processed per project, by @HardNorth
-- Health check endpoint moved to `aiohttp`, it reports workers, queued requests and memory budget, and checks OpenSearch in the background, by @HardNorth
+- Health check endpoint moved to `aiohttp`, it reports workers, queued requests and memory budget, and checks the database, OpenSearch or PostgreSQL, in the background, by @HardNorth
 - The service handles `SIGTERM` and shuts down gracefully, by @HardNorth
 - Services return replies, which the coordinator publishes: workers don't connect to RabbitMQ, so they don't lose idle connections and don't re-declare exchanges, by @HardNorth
 - The analyzer doesn't declare the `analyzer-reply` exchange before publishing analysis results: ReportPortal owns it, and the declaration with other settings was rejected by the broker, by @HardNorth

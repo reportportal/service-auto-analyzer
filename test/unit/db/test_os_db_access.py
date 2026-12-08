@@ -25,8 +25,8 @@ from app.commons.model.ml import ModelType
 from app.commons.model.test_item_index import LogData, TestItemHistoryData, TestItemIndexData
 from app.db.db_access import ClusterHit
 from app.db.os_client import OsClient
-from app.db.os_db_access import ANALYSIS_QUERY_SIZE, OsDbAccess
-from app.db.query_builder import AutoAnalysisQueryBuilder
+from app.db.os_db_access import OsDbAccess
+from app.db.query_builder import ANALYSIS_QUERY_SIZE, AutoAnalysisQueryBuilder
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
 
 PROJECT_ID = 42

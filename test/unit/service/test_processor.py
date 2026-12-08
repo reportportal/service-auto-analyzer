@@ -46,7 +46,7 @@ def processor(monkeypatch, tmp_path, opensearch_mock) -> ServiceProcessor:
         GlobalDefectTypeModelFolder=file_utils.strip_path(model_settings["GLOBAL_DEFECT_TYPE_MODEL_FOLDER"]),
     )
     monkeypatch.setattr(
-        "app.service.processor.OsDbAccess",
+        "app.service.processor.create_db_access",
         lambda config, search_cfg: OsDbAccess(
             config, search_cfg, os_client=OsClient(config, os_client=opensearch_mock)
         ),

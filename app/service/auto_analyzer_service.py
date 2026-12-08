@@ -31,7 +31,7 @@ from app.commons.model.test_item_index import TestItemIndexData
 from app.commons.model_chooser import ModelChooser
 from app.commons.namespace_finder import NamespaceFinder
 from app.db.db_access import DbAccess
-from app.db.os_db_access import OsDbAccess
+from app.db.db_access_factory import create_db_access
 from app.service.analysis import (
     AnyTestHashHandler,
     BoostingHandler,
@@ -82,7 +82,7 @@ class AutoAnalyzerService:
         self.search_cfg = search_cfg
         self.model_chooser = model_chooser
         self.app_config = app_config
-        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
+        self.db_access = db_access or create_db_access(self.app_config, self.search_cfg)
         self.namespace_finder = namespace_finder or NamespaceFinder(app_config)
         self.chain = self._build_chain()
 

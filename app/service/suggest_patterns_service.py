@@ -19,7 +19,7 @@ from app.commons import logging
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig, SuggestPattern, SuggestPatternLabel
 from app.commons.model.processing import Reply
 from app.db.db_access import DbAccess
-from app.db.os_db_access import OsDbAccess
+from app.db.db_access_factory import create_db_access
 from app.utils import text_processing
 from app.utils.utils import ALL_BASE_ISSUE_TYPES
 
@@ -36,11 +36,11 @@ class SuggestPatternsService:
 
         :param app_config: Application configuration object
         :param search_cfg: Search configuration object
-        :param db_access: Optional data access. If not provided, an OpenSearch one will be created.
+        :param db_access: Optional data access. If not provided, one of the configured database is created.
         """
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
+        self.db_access = db_access or create_db_access(self.app_config, self.search_cfg)
 
     def _get_patterns_with_labels(
         self, exceptions_with_labels: dict[str, dict[str, int]]

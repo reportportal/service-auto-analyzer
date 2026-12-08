@@ -23,6 +23,7 @@ COORDINATOR_MODULES = [
     "app.main",
     "app.commons.async_amqp",
     "app.db.os_client",
+    "app.db.pg_client",
     "app.commons.processing",
     "app.coordinator.coordinator",
     "app.coordinator.health",

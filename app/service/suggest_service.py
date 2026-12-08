@@ -34,7 +34,7 @@ from app.commons.model_chooser import ModelChooser
 from app.commons.namespace_finder import NamespaceFinder
 from app.commons.similarity_filter import SimilarityFilter, choose_message_fields
 from app.db.db_access import DbAccess
-from app.db.os_db_access import OsDbAccess
+from app.db.db_access_factory import create_db_access
 from app.db.query_builder import best_log_match
 from app.ml.predictor import PREDICTION_CLASSES, PredictionResult
 from app.utils import utils
@@ -137,7 +137,7 @@ class SuggestService:
         self.model_chooser = model_chooser
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
+        self.db_access = db_access or create_db_access(self.app_config, self.search_cfg)
         self.suggest_threshold = 0.4
         self.namespace_finder = NamespaceFinder(app_config)
 

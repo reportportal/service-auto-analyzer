@@ -13,6 +13,7 @@
 #  limitations under the License.
 from collections import Counter
 from datetime import datetime
+from enum import Enum
 from typing import Optional
 
 from pydantic import BaseModel, Field, computed_field
@@ -22,6 +23,13 @@ from app.commons.model.ml import ModelType
 from app.commons.model.test_item_index import TestItemIndexData
 
 ERROR_LOGGING_LEVEL: int = 40000
+
+
+class DbType(str, Enum):
+    """Type of the database which stores Test Items, see `app.db.db_access_factory`."""
+
+    OPENSEARCH = "opensearch"
+    POSTGRESQL = "postgresql"
 
 
 def timestamp_factory() -> tuple[int, int, int, int, int, int, int]:
@@ -61,6 +69,13 @@ class ApplicationConfig(BaseModel):
     esChunkNumber: int = 1000
     esChunkNumberUpdateClusters: int = 500
     esProjectIndexPrefix: str = ""
+    dbType: DbType = DbType.OPENSEARCH
+    dbHost: str = "postgres"
+    dbPort: int = 5432
+    dbUser: str = "rpuser"
+    dbPassword: str = ""
+    dbName: str = "reportportal"
+    dbSchema: str = "analyzer"
 
     debugMode: bool = False
     logLevel: str = "DEBUG"

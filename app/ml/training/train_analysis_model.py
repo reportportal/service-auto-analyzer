@@ -33,7 +33,7 @@ from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import TestItemIndexData
 from app.commons.model_chooser import ModelChooser
 from app.db.db_access import DbAccess
-from app.db.os_db_access import OsDbAccess
+from app.db.db_access_factory import create_db_access
 from app.db.query_builder import TEST_ITEM_SOURCE_FIELDS, get_log_inner_hits_name
 from app.ml.boosting_featurizer import BoostingFeaturizer
 from app.ml.models import BoostingDecisionMaker, CustomBoostingDecisionMaker, DefectTypeModel
@@ -496,7 +496,7 @@ class AnalysisModelTraining:
         self.search_cfg = search_cfg
         self.due_proportion = 0.05
         self.due_proportion_to_smote = 0.4
-        self.db_access = db_access or OsDbAccess(app_config, search_cfg)
+        self.db_access = db_access or create_db_access(app_config, search_cfg)
         self.model_type = model_type
         if model_type is ModelType.suggestion:
             self.baseline_folder = self.search_cfg.SuggestBoostModelFolder

@@ -28,11 +28,11 @@ from typing import Any, Optional
 
 from app.commons import logging as my_logging
 from app.commons.async_amqp import AsyncAmqpClient
-from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
+from app.commons.model.launch_objects import ApplicationConfig, DbType, SearchConfig
 from app.commons.model.ml import ModelType
 from app.coordinator.budget import IntakeBudget
 from app.coordinator.coordinator import Coordinator, DiscardingCoordinator, LaneCoordinator
-from app.coordinator.health import HealthServer, OpenSearchHealth
+from app.coordinator.health import DbHealth, HealthServer
 from app.coordinator.pool import InlinePool, TaskPool, WorkerPool
 from app.utils import file_utils
 
@@ -210,6 +210,20 @@ def read_datastore_default_bucket_name(bucket_prefix: str) -> str:
     return "rp-bucket"
 
 
+def read_db_type() -> DbType:
+    """Read the type of the database which stores Test Items.
+
+    :return: The database type, OpenSearch by default
+    :raises ValueError: If the type is not supported
+    """
+    value = os.getenv("RP_DB_TYPE", DbType.OPENSEARCH.value).strip().lower()
+    try:
+        return DbType(value)
+    except ValueError:
+        supported = ", ".join(db_type.value for db_type in DbType)
+        raise ValueError(f'Database type "{value}" is not supported, possible types are: {supported}') from None
+
+
 def build_app_config() -> ApplicationConfig:
     """Read the application configuration from environment variables, old and new names.
 
@@ -240,6 +254,14 @@ def build_app_config() -> ApplicationConfig:
         esChunkNumber=int(os.getenv("ES_CHUNK_NUMBER", "1000")),
         esChunkNumberUpdateClusters=int(os.getenv("ES_CHUNK_NUMBER_UPDATE_CLUSTERS", "500")),
         esProjectIndexPrefix=os.getenv("ES_PROJECT_INDEX_PREFIX", "").strip(),
+        # PostgreSQL settings, the same variables as in ReportPortal API service
+        dbType=read_db_type(),
+        dbHost=os.getenv("RP_DB_HOST", "postgres").strip(),
+        dbPort=int(os.getenv("RP_DB_PORT", "5432")),
+        dbUser=os.getenv("RP_DB_USER", "rpuser").strip(),
+        dbPassword=os.getenv("RP_DB_PASS", ""),
+        dbName=os.getenv("RP_DB_NAME", "reportportal").strip(),
+        dbSchema=os.getenv("RP_DB_SCHEMA", "analyzer").strip(),
         # AMQP settings
         amqpUrl=os.getenv("AMQP_URL", "").strip("/").strip("\\") + "/" + os.getenv("AMQP_VIRTUAL_HOST", "analyzer"),
         amqpExchangeName=os.getenv("AMQP_EXCHANGE_NAME", "analyzer"),
@@ -427,7 +449,7 @@ async def run(app_config: ApplicationConfig, coordinators: list[Coordinator]) ->
     :param app_config: Application configuration
     :param coordinators: Coordinators of the queues this instance handles
     """
-    health = HealthServer(app_config, coordinators, OpenSearchHealth(app_config))
+    health = HealthServer(app_config, coordinators, DbHealth.create(app_config))
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()

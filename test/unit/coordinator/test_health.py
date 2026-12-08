@@ -19,8 +19,9 @@ from unittest.mock import Mock
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from app.commons.model.launch_objects import ApplicationConfig
-from app.coordinator.health import HealthServer, OpenSearchHealth
+from app.commons.model.launch_objects import ApplicationConfig, DbType
+from app.coordinator.health import DbHealth, HealthServer
+from app.db import pg_client
 
 
 class FakeCoordinator:
@@ -31,10 +32,10 @@ class FakeCoordinator:
         return {"name": "all", "connected": self.connected, "workers": [], "queued": 0}
 
 
-def make_opensearch(healthy: bool, interval: float = 20.0) -> tuple[OpenSearchHealth, Mock]:
+def make_opensearch(healthy: bool, interval: float = 20.0) -> tuple[DbHealth, Mock]:
     os_client = Mock()
     os_client.is_healthy = Mock(return_value=healthy)
-    return OpenSearchHealth(ApplicationConfig(), interval=interval, os_client=os_client), os_client
+    return DbHealth.opensearch(ApplicationConfig(), interval=interval, os_client=os_client), os_client
 
 
 async def get_status(server: HealthServer) -> tuple[int, dict[str, Any], str]:
@@ -135,3 +136,37 @@ async def test_background_check_runs_and_stops():
 
     os_client.is_healthy.assert_called_once()
     assert opensearch.status()["healthy"] is True
+
+
+@pytest.mark.asyncio
+async def test_unhealthy_postgresql():
+    db = DbHealth("PostgreSQL", "postgresql", Mock(return_value=False))
+    await db.check()
+    server = HealthServer(ApplicationConfig(), [FakeCoordinator()], db)  # type: ignore
+
+    status, body, _ = await get_status(server)
+
+    assert status == 503
+    assert body["status"] == "PostgreSQL is not healthy"
+    assert body["postgresql"]["healthy"] is False
+    assert "opensearch" not in body
+
+
+def test_create_checks_configured_database(monkeypatch: pytest.MonkeyPatch):
+    checker = Mock()
+    checker_class = Mock(return_value=checker)
+    monkeypatch.setattr(pg_client, "PgHealthChecker", checker_class)
+    app_config = ApplicationConfig(dbType=DbType.POSTGRESQL)
+
+    db = DbHealth.create(app_config)
+
+    checker_class.assert_called_once_with(app_config)
+    assert db.key == "postgresql"
+    assert db.unhealthy_status == "PostgreSQL is not healthy"
+
+
+def test_create_checks_opensearch_by_default():
+    db = DbHealth.create(ApplicationConfig(esHost="http://localhost:9200"))
+
+    assert db.key == "opensearch"
+    assert db.unhealthy_status == "OpenSearch is not healthy"

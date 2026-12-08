@@ -29,7 +29,7 @@ from app.commons.model_chooser import ModelChooser
 from app.commons.namespace_finder import NamespaceFinder
 from app.commons.trigger_manager import TriggerManager
 from app.db.db_access import DbAccess
-from app.db.os_db_access import OsDbAccess
+from app.db.db_access_factory import create_db_access
 
 LOGGER = logging.getLogger("analyzerApp.cleanIndexService")
 
@@ -55,7 +55,7 @@ class CleanIndexService:
 
         :param app_config: Application configuration object
         :param search_cfg: Optional search configuration object required for delete_index
-        :param db_access: Optional data access. If not provided, an OpenSearch one will be created.
+        :param db_access: Optional data access. If not provided, one of the configured database is created.
         :param namespace_finder: Optional NamespaceFinder instance for namespace cleanup.
         :param trigger_manager: Optional TriggerManager instance for trigger cleanup.
         :param model_chooser: Optional ModelChooser instance for model cleanup.
@@ -63,7 +63,7 @@ class CleanIndexService:
         self.model_chooser = model_chooser
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
+        self.db_access = db_access or create_db_access(self.app_config, self.search_cfg)
         self.namespace_finder = namespace_finder or NamespaceFinder(self.app_config)
         self.trigger_manager = trigger_manager or TriggerManager(
             model_chooser, app_config=self.app_config, search_cfg=self.search_cfg, db_access=self.db_access

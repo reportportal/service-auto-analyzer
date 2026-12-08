@@ -31,7 +31,7 @@ from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
 from app.db.db_access import DbAccess
-from app.db.os_db_access import OsDbAccess
+from app.db.db_access_factory import create_db_access
 from app.ml.models import CustomDefectTypeModel, DefectTypeModel
 from app.ml.models.defect_type_model import DATA_FIELD
 from app.ml.training import (
@@ -270,7 +270,7 @@ class DefectTypeModelTraining:
     ) -> None:
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.db_access = db_access or OsDbAccess(app_config, search_cfg)
+        self.db_access = db_access or create_db_access(app_config, search_cfg)
         if search_cfg.GlobalDefectTypeModelFolder:
             baseline_model = DefectTypeModel(storage.create_filesystem(search_cfg.GlobalDefectTypeModelFolder))
             baseline_model.load_model()

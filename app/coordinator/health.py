@@ -22,59 +22,104 @@ from typing import Any, Awaitable, Callable, Final, Optional
 from aiohttp import web
 
 from app.commons import logging
-from app.commons.model.launch_objects import ApplicationConfig
+from app.commons.model.launch_objects import ApplicationConfig, DbType
 from app.coordinator.coordinator import Coordinator
 from app.db.os_client import OsClient
 
 LOGGER = logging.getLogger("analyzerApp.health")
 
-OPENSEARCH_CHECK_INTERVAL: Final[float] = 20.0
+DB_CHECK_INTERVAL: Final[float] = 20.0
 # A result older than this many check intervals counts as unhealthy, so a hung check shows up
 STALE_AFTER_INTERVALS: Final[int] = 3
 STATUS_HEALTHY: Final[str] = "healthy"
-STATUS_OPENSEARCH_UNHEALTHY: Final[str] = "OpenSearch is not healthy"
 STATUS_AMQP_DISCONNECTED: Final[str] = "AMQP is not connected"
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 
-class OpenSearchHealth:
-    """Checks OpenSearch health in the background, so the endpoint answers at once and doesn't block the loop."""
+class DbHealth:
+    """Checks database health in the background, so the endpoint answers at once and doesn't block the loop."""
 
-    _client: OsClient
+    name: str
+    key: str
+    _check: Callable[[], bool]
     _interval: float
     _healthy: Optional[bool]
     _checked_at: Optional[float]
     _started_at: float
     _task: Optional[asyncio.Task[None]]
 
-    def __init__(
-        self,
-        app_config: ApplicationConfig,
-        *,
-        interval: float = OPENSEARCH_CHECK_INTERVAL,
-        os_client: Optional[OsClient] = None,
-    ) -> None:
+    def __init__(self, name: str, key: str, check: Callable[[], bool], *, interval: float = DB_CHECK_INTERVAL) -> None:
         """Create the checker.
 
-        :param app_config: Application configuration
+        :param name: Database name for status messages, e.g. "OpenSearch"
+        :param key: Key of the check result in the endpoint response, e.g. "opensearch"
+        :param check: Blocking function which checks the database, it is called in a thread
         :param interval: Seconds between checks
-        :param os_client: Optional client for tests; by default a client without retries, so a slow OpenSearch is
-            reported within the request timeout
         """
-        self._client = os_client or OsClient(app_config, max_retries=0)
+        self.name = name
+        self.key = key
+        self._check = check
         self._interval = interval
         self._healthy = None
         self._checked_at = None
         self._started_at = time.monotonic()
         self._task = None
 
-    async def check(self) -> bool:
-        """Check OpenSearch once, in a thread of the default executor.
+    @classmethod
+    def opensearch(
+        cls,
+        app_config: ApplicationConfig,
+        *,
+        interval: float = DB_CHECK_INTERVAL,
+        os_client: Optional[OsClient] = None,
+    ) -> "DbHealth":
+        """Create the OpenSearch checker.
 
-        :return: Whether OpenSearch is healthy
+        :param app_config: Application configuration
+        :param interval: Seconds between checks
+        :param os_client: Optional client for tests; by default a client without retries, so a slow OpenSearch is
+            reported within the request timeout
+        :return: The checker
         """
-        healthy = await asyncio.to_thread(self._client.is_healthy)
+        client = os_client or OsClient(app_config, max_retries=0)
+        return cls("OpenSearch", DbType.OPENSEARCH.value, client.is_healthy, interval=interval)
+
+    @classmethod
+    def postgresql(cls, app_config: ApplicationConfig, *, interval: float = DB_CHECK_INTERVAL) -> "DbHealth":
+        """Create the PostgreSQL checker.
+
+        :param app_config: Application configuration
+        :param interval: Seconds between checks
+        :return: The checker
+        """
+        # Imported here, so SQLAlchemy is not loaded with OpenSearch
+        from app.db.pg_client import PgHealthChecker
+
+        return cls("PostgreSQL", DbType.POSTGRESQL.value, PgHealthChecker(app_config).is_healthy, interval=interval)
+
+    @classmethod
+    def create(cls, app_config: ApplicationConfig) -> "DbHealth":
+        """Create the checker of the configured database.
+
+        :param app_config: Application configuration
+        :return: The checker
+        """
+        if app_config.dbType is DbType.POSTGRESQL:
+            return cls.postgresql(app_config)
+        return cls.opensearch(app_config)
+
+    @property
+    def unhealthy_status(self) -> str:
+        """Status message of an unhealthy database."""
+        return f"{self.name} is not healthy"
+
+    async def check(self) -> bool:
+        """Check the database once, in a thread of the default executor.
+
+        :return: Whether the database is healthy
+        """
+        healthy = await asyncio.to_thread(self._check)
         self._healthy = healthy
         self._checked_at = time.monotonic()
         return healthy
@@ -84,14 +129,14 @@ class OpenSearchHealth:
             try:
                 await self.check()
             except Exception as exc:  # pylint: disable=broad-except
-                LOGGER.exception("OpenSearch health check failed", exc_info=exc)
+                LOGGER.exception(f"{self.name} health check failed", exc_info=exc)
                 self._healthy = False
                 self._checked_at = time.monotonic()
             await asyncio.sleep(self._interval)
 
     def start(self) -> None:
         self._started_at = time.monotonic()
-        self._task = asyncio.create_task(self._run(), name="opensearch-health")
+        self._task = asyncio.create_task(self._run(), name=f"{self.key}-health")
 
     async def stop(self) -> None:
         if self._task is not None:
@@ -124,15 +169,13 @@ class HealthServer:
 
     _app_config: ApplicationConfig
     _coordinators: list[Coordinator]
-    _opensearch: OpenSearchHealth
+    _db: DbHealth
     _runner: Optional[web.AppRunner]
 
-    def __init__(
-        self, app_config: ApplicationConfig, coordinators: list[Coordinator], opensearch: OpenSearchHealth
-    ) -> None:
+    def __init__(self, app_config: ApplicationConfig, coordinators: list[Coordinator], db: DbHealth) -> None:
         self._app_config = app_config
         self._coordinators = coordinators
-        self._opensearch = opensearch
+        self._db = db
         self._runner = None
 
     def make_app(self) -> web.Application:
@@ -143,15 +186,15 @@ class HealthServer:
 
     # aiohttp requires coroutine handlers, a bare function is deprecated: nothing to await here, the status is cached
     async def get_health_status(self, _: web.Request) -> web.Response:  # NOSONAR
-        opensearch = self._opensearch.status()
+        db = self._db.status()
         coordinators = [coordinator.snapshot() for coordinator in self._coordinators]
 
-        opensearch_healthy = opensearch["healthy"]
+        db_healthy = db["healthy"]
         amqp_connected = all(coordinator["connected"] for coordinator in coordinators)
-        if not opensearch_healthy or not amqp_connected:
+        if not db_healthy or not amqp_connected:
             errors = []
-            if not opensearch_healthy:
-                errors.append(STATUS_OPENSEARCH_UNHEALTHY)
+            if not db_healthy:
+                errors.append(self._db.unhealthy_status)
             if not amqp_connected:
                 errors.append(STATUS_AMQP_DISCONNECTED)
             status = ". ".join(errors)
@@ -160,7 +203,7 @@ class HealthServer:
         body: dict[str, Any] = {
             "status": status,
             "version": self._app_config.appVersion,
-            "opensearch": opensearch,
+            self._db.key: db,
             "coordinators": coordinators,
         }
         if status != STATUS_HEALTHY:
@@ -170,8 +213,8 @@ class HealthServer:
         )
 
     async def start(self) -> None:
-        """Start serving on `ANALYZER_HTTP_PORT` and start the OpenSearch checks."""
-        self._opensearch.start()
+        """Start serving on `ANALYZER_HTTP_PORT` and start the database checks."""
+        self._db.start()
         runner = web.AppRunner(self.make_app(), access_log=None)
         self._runner = runner
         await runner.setup()
@@ -180,6 +223,6 @@ class HealthServer:
         LOGGER.info(f"Started http server on port {self._app_config.analyzerHttpPort}")
 
     async def stop(self) -> None:
-        await self._opensearch.stop()
+        await self._db.stop()
         if self._runner is not None:
             await self._runner.cleanup()

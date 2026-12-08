@@ -24,7 +24,7 @@ from app.commons.model.launch_objects import (
 from app.commons.model.processing import Reply, to_json_list
 from app.commons.model.test_item_index import LogData, TestItemIndexData
 from app.db.db_access import DbAccess
-from app.db.os_db_access import OsDbAccess
+from app.db.db_access_factory import create_db_access
 from app.utils import text_processing, utils
 
 LOGGER = logging.getLogger("analyzerApp.searchService")
@@ -62,11 +62,11 @@ class SearchService:
 
         :param app_config: Application configuration object
         :param search_cfg: Search configuration object
-        :param db_access: Optional data access. If not provided, an OpenSearch one will be created.
+        :param db_access: Optional data access. If not provided, one of the configured database is created.
         """
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
+        self.db_access = db_access or create_db_access(self.app_config, self.search_cfg)
 
     def search_logs(self, search_req: SearchLogs) -> list[Reply]:
         """Search for logs similar to the given logs.

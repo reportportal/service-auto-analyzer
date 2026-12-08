@@ -19,7 +19,6 @@ from typing import Any, Iterable, Iterator, Optional, Sequence
 from app.commons.model.clustering import ClusterLog, LaunchInfoForClustering
 from app.commons.model.db import Hit
 from app.commons.model.launch_objects import (
-    AnalyzerConf,
     ApplicationConfig,
     BulkResponse,
     Launch,
@@ -37,28 +36,23 @@ from app.commons.model.test_item_index import (
 from app.db.db_access import ClusterHit, DbAccess
 from app.db.os_client import OsClient
 from app.db.query_builder import (
-    DEFAULT_ITEM_QUERY_SIZE,
+    ANALYSIS_QUERY_SIZE,
     AutoAnalysisQueryBuilder,
     ErrorHashQueryBuilder,
     ItemQueryBuilder,
     SuggestQueryBuilder,
     add_constraints_for_launches_into_query,
     add_constraints_for_launches_into_query_suggest,
-    add_launch_id_boost,
-    add_launch_name_and_id_boost,
-    add_launch_name_boost,
     add_start_time_decay,
+    add_training_launch_boosts,
     build_cluster_item_query,
     build_cluster_similar_items_query,
     build_issue_history_query,
     build_items_by_issue_types_query,
     build_search_logs_query,
+    get_min_should_match,
 )
 from app.utils import text_processing
-
-ANALYSIS_QUERY_SIZE = DEFAULT_ITEM_QUERY_SIZE * 3 // 2
-"""Number of Test Items an Auto-analysis query returns per request Test Item: "No Defect" Test Items are found along
-with the regular candidates and take their places in search results."""
 
 
 class OsDbAccess(DbAccess):
@@ -180,12 +174,6 @@ class OsDbAccess(DbAccess):
             return hits
         return []
 
-    @staticmethod
-    def _get_min_should_match(analyzer_config: AnalyzerConf, default: str) -> str:
-        if analyzer_config.minShouldMatch > 0:
-            return f"{analyzer_config.minShouldMatch}%"
-        return default
-
     def search_for_similar_logs(self, search_req: SearchLogs, log_messages: list[str]) -> list[Hit[TestItemIndexData]]:
         query = build_search_logs_query(search_req, log_messages, self.app_config.esChunkNumber, self.search_cfg)
         return list(self.os_client.search(search_req.projectId, query) or [])
@@ -200,7 +188,7 @@ class OsDbAccess(DbAccess):
         query = self.suggest_query_builder.build(
             request_item,
             number_of_log_lines=test_item_info.analyzerConfig.numberOfLogLines,
-            min_should_match=self._get_min_should_match(test_item_info.analyzerConfig, self.search_cfg.MinShouldMatch),
+            min_should_match=get_min_should_match(test_item_info.analyzerConfig, self.search_cfg.MinShouldMatch),
             min_logs_to_match="1",
             filter_no_defect=False,
         )
@@ -280,7 +268,7 @@ class OsDbAccess(DbAccess):
         query = self.analysis_query_builder.build(
             request_item,
             number_of_log_lines=analyzer_config.numberOfLogLines,
-            min_should_match=self._get_min_should_match(analyzer_config, self.search_cfg.MinShouldMatch),
+            min_should_match=get_min_should_match(analyzer_config, self.search_cfg.MinShouldMatch),
             min_logs_to_match="100%" if analyzer_config.allMessagesShouldMatch else "1",
             filter_no_defect=False,
             size=ANALYSIS_QUERY_SIZE,
@@ -306,27 +294,6 @@ class OsDbAccess(DbAccess):
             return self.analysis_query_builder
         raise ValueError(f"Incorrect model type {model_type}")
 
-    def _add_training_launch_boosts(
-        self, query: dict[str, Any], model_type: ModelType, request_item: TestItemIndexData
-    ) -> None:
-        """Add the launch boosts production search uses, without its launch filtering.
-
-        Whether the current launch is excluded is decided by the analyzer mode at runtime only, so the training data
-        keeps Test Items of all launches.
-
-        :param query: Query to add boosts to
-        :param model_type: Type of the model trained
-        :param request_item: Request Test Item
-        """
-        launch_name = request_item.launch_name or ""
-        launch_id = request_item.launch_id
-        if model_type is ModelType.suggestion:
-            add_launch_name_boost(query, launch_name, self.launch_boost)
-            if self.launch_boost:
-                add_launch_id_boost(query, launch_id, 1 / self.launch_boost)
-        else:
-            add_launch_name_and_id_boost(query, launch_name, launch_id, self.launch_boost)
-
     def _build_training_query(
         self, model_type: ModelType, request_item: TestItemIndexData, exclude_issue_type: str
     ) -> dict[str, Any]:
@@ -347,7 +314,7 @@ class OsDbAccess(DbAccess):
         )
         if not query:
             return {}
-        self._add_training_launch_boosts(query, model_type, request_item)
+        add_training_launch_boosts(query, model_type, request_item, self.launch_boost)
         return add_start_time_decay(query, request_item.start_time, self.search_cfg.TimeWeightDecay)
 
     def find_similar_items_for_training(

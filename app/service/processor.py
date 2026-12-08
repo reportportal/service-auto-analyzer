@@ -22,7 +22,7 @@ from app.commons.model.clustering import LaunchInfoForClustering
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig, SuggestAnalysisResult
 from app.commons.model.processing import Reply, to_json_list
 from app.db.db_access import DbAccess
-from app.db.os_db_access import OsDbAccess
+from app.db.db_access_factory import create_db_access
 from app.service.auto_analyzer_service import AutoAnalyzerService
 from app.service.clean_index_service import CleanIndexService
 from app.service.cluster_service import ClusterService
@@ -273,7 +273,7 @@ class ServiceProcessor:
         cache for all of them."""
         db_access = self._db_access
         if db_access is None:
-            db_access = OsDbAccess(self.app_config, self.search_config)
+            db_access = create_db_access(self.app_config, self.search_config)
             self._db_access = db_access
         return db_access
 

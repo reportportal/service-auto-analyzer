@@ -22,7 +22,7 @@ from unittest import mock
 import pytest
 
 from app import main
-from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
+from app.commons.model.launch_objects import ApplicationConfig, DbType, SearchConfig
 from app.coordinator.coordinator import DiscardingCoordinator, LaneCoordinator
 from app.utils import file_utils
 
@@ -432,3 +432,52 @@ def test_parse_string_map(value, expected):
 def test_parse_string_map_invalid(value):
     with pytest.raises(ValueError):
         main.parse_string_map(value)
+
+
+DB_VARIABLES = ["RP_DB_TYPE", "RP_DB_HOST", "RP_DB_PORT", "RP_DB_USER", "RP_DB_PASS", "RP_DB_NAME", "RP_DB_SCHEMA"]
+
+
+@pytest.fixture
+def db_environment(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    for name in DB_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def test_db_defaults(db_environment: pytest.MonkeyPatch):
+    app_config = main.build_app_config()
+
+    assert app_config.dbType is DbType.OPENSEARCH
+    assert app_config.dbHost == "postgres"
+    assert app_config.dbPort == 5432
+    assert app_config.dbUser == "rpuser"
+    assert app_config.dbPassword == ""
+    assert app_config.dbName == "reportportal"
+    assert app_config.dbSchema == "analyzer"
+
+
+def test_db_variables(db_environment: pytest.MonkeyPatch):
+    db_environment.setenv("RP_DB_TYPE", " PostgreSQL ")
+    db_environment.setenv("RP_DB_HOST", "db.local")
+    db_environment.setenv("RP_DB_PORT", "15432")
+    db_environment.setenv("RP_DB_USER", "analyzer_user")
+    db_environment.setenv("RP_DB_PASS", "secret")
+    db_environment.setenv("RP_DB_NAME", "rp")
+    db_environment.setenv("RP_DB_SCHEMA", "aa")
+
+    app_config = main.build_app_config()
+
+    assert app_config.dbType is DbType.POSTGRESQL
+    assert app_config.dbHost == "db.local"
+    assert app_config.dbPort == 15432
+    assert app_config.dbUser == "analyzer_user"
+    assert app_config.dbPassword == "secret"
+    assert app_config.dbName == "rp"
+    assert app_config.dbSchema == "aa"
+
+
+def test_db_type_unsupported(db_environment: pytest.MonkeyPatch):
+    db_environment.setenv("RP_DB_TYPE", "mysql")
+
+    with pytest.raises(ValueError, match="opensearch, postgresql"):
+        main.build_app_config()

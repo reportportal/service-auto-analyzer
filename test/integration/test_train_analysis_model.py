@@ -74,7 +74,7 @@ def _make_search_config():
 @pytest.mark.parametrize("model_type", [ModelType.auto_analysis, ModelType.suggestion])
 async def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> None:
     search_cfg = _make_search_config()
-    object_saver = mock.Mock()
+    object_saver = mock.AsyncMock()
     object_saver.get_folder_objects.return_value = []
     model_chooser = ModelChooser(APP_CONFIG, search_cfg, object_saver=object_saver)
 
@@ -194,14 +194,14 @@ async def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> 
         side_effect=lambda _p, bodies, _hit_type: async_iter([similar_hits] * (len(bodies) // 2))
     )
 
-    training = AnalysisModelTraining(
+    training = await AnalysisModelTraining.create(
         APP_CONFIG,
         search_cfg,
         model_type,
         model_chooser,
         db_access=OsDbAccess(APP_CONFIG, search_cfg, os_client=os_client),
     )
-    training.namespace_finder.get_chosen_namespaces = mock.Mock(return_value={})
+    training.namespace_finder.get_chosen_namespaces = mock.AsyncMock(return_value={})
 
     with mock.patch.object(model_chooser, "choose_model", wraps=model_chooser.choose_model) as choose_model_mock:
         with mock.patch.object(
@@ -212,7 +212,7 @@ async def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> 
             await training.train(TrainInfo(model_type=model_type, project=123))
 
     choose_model_mock.assert_called_once_with(123, ModelType.defect_type)
-    training.namespace_finder.get_chosen_namespaces.assert_called_once_with(123)
+    training.namespace_finder.get_chosen_namespaces.assert_awaited_once_with(123)
     os_client.search.assert_called_once()
     assert os_client.search.call_args_list[0][0][0] == 123
     issue_history_query = os_client.search.call_args_list[0][0][1]
@@ -241,15 +241,15 @@ async def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> 
         assert all(isinstance(value, float) and 0.0 <= value <= 1.0 for value in row)
 
 
-def test_unsupported_configured_features_are_excluded() -> None:
+async def test_unsupported_configured_features_are_excluded() -> None:
     search_cfg = DEFAULT_SEARCH_CONFIG.model_copy(
         update={"SuggestBoostModelFeatures": "40-45", "SuggestBoostModelMonotonousFeatures": "40,43,44"}
     )
-    training = AnalysisModelTraining(
+    training = await AnalysisModelTraining.create(
         APP_CONFIG,
         search_cfg,
         ModelType.suggestion,
-        ModelChooser(APP_CONFIG, search_cfg, object_saver=mock.Mock()),
+        ModelChooser(APP_CONFIG, search_cfg, object_saver=mock.AsyncMock()),
         db_access=mock.Mock(spec=DbAccess),
     )
 
@@ -281,11 +281,11 @@ def _get_query_excluded_issue_type(query: dict) -> str:
 async def test_similar_items_are_searched_in_batches_with_second_round_for_negatives() -> None:
     """First searches of all request Test Items go in batches, then the searches for negative cases, in batches too."""
     search_cfg = _make_search_config().model_copy(update={"AnalysisQueryBatchSize": 2})
-    object_saver = mock.Mock()
+    object_saver = mock.AsyncMock()
     object_saver.get_folder_objects.return_value = []
     model_chooser = ModelChooser(APP_CONFIG, search_cfg, object_saver=object_saver)
     os_client = OsClient(APP_CONFIG, os_client=mock.Mock())
-    training = AnalysisModelTraining(
+    training = await AnalysisModelTraining.create(
         APP_CONFIG,
         search_cfg,
         ModelType.auto_analysis,

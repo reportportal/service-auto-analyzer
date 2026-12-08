@@ -16,6 +16,7 @@ import tempfile
 from typing import Generator
 
 import pytest
+import pytest_asyncio
 
 from app import storage
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
@@ -94,32 +95,32 @@ class TestModelChooserChooseModel:
         saver = get_object_saver(app_config, PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH, ModelType.auto_analysis)
         return saver
 
-    @pytest.fixture(scope="session")
-    def custom_dt_model_test(self, object_saver_dt_custom: ObjectSaver) -> DefectTypeModel:
+    @pytest_asyncio.fixture(scope="session", loop_scope="session")
+    async def custom_dt_model_test(self, object_saver_dt_custom: ObjectSaver) -> DefectTypeModel:
         """Create a mock custom DefectTypeModel."""
         model = CustomDefectTypeModel(object_saver_dt_custom)
-        model.save_model()
+        await model.save_model()
         return model
 
-    @pytest.fixture(scope="session")
-    def custom_dt_global_hash_model_test(self, object_saver_dt_global_hash: ObjectSaver) -> DefectTypeModel:
+    @pytest_asyncio.fixture(scope="session", loop_scope="session")
+    async def custom_dt_global_hash_model_test(self, object_saver_dt_global_hash: ObjectSaver) -> DefectTypeModel:
         """Create a mock custom DefectTypeModel."""
         model = CustomDefectTypeModel(object_saver_dt_global_hash)
-        model.save_model()
+        await model.save_model()
         return model
 
-    @pytest.fixture(scope="session")
-    def global_dt_model_test(self, search_config: SearchConfig) -> DefectTypeModel:
+    @pytest_asyncio.fixture(scope="session", loop_scope="session")
+    async def global_dt_model_test(self, search_config: SearchConfig) -> DefectTypeModel:
         """Load the global DefectTypeModel from the configured global model folder."""
         model = DefectTypeModel(storage.create_filesystem(search_config.GlobalDefectTypeModelFolder))
-        model.load_model()
+        await model.load_model()
         return model
 
-    @pytest.fixture(scope="session")
-    def custom_aa_model_test(self, object_saver_aa_custom: ObjectSaver) -> BoostingDecisionMaker:
+    @pytest_asyncio.fixture(scope="session", loop_scope="session")
+    async def custom_aa_model_test(self, object_saver_aa_custom: ObjectSaver) -> BoostingDecisionMaker:
         """Create a mock custom DefectTypeModel."""
         model = CustomBoostingDecisionMaker(object_saver_aa_custom)
-        model.save_model()
+        await model.save_model()
         return model
 
     @pytest.fixture(scope="session")
@@ -128,7 +129,7 @@ class TestModelChooserChooseModel:
         chooser = ModelChooser(app_config, search_config)
         return chooser
 
-    def test_same_result_with_same_project_id_default_params(
+    async def test_same_result_with_same_project_id_default_params(
         self, model_chooser: ModelChooser, custom_dt_model_test: DefectTypeModel
     ) -> None:
         """Test 1.
@@ -137,14 +138,14 @@ class TestModelChooserChooseModel:
         is the same.
         """
         # Call the method multiple times with the same project_id
-        result1: MlModel = model_chooser.choose_model(PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH, ModelType.defect_type)
-        result2: MlModel = model_chooser.choose_model(PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH, ModelType.defect_type)
+        result1: MlModel = await model_chooser.choose_model(PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH, ModelType.defect_type)
+        result2: MlModel = await model_chooser.choose_model(PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH, ModelType.defect_type)
 
         # Should return the same model instance
         assert result1.get_model_info() == CUSTOM_DT_MODEL_TAGS
         assert result1.get_model_info() == result2.get_model_info()
 
-    def test_same_result_with_different_project_id_prob_1_0(
+    async def test_same_result_with_different_project_id_prob_1_0(
         self, model_chooser: ModelChooser, custom_dt_model_test, custom_dt_global_hash_model_test
     ):
         """Test 2.
@@ -153,10 +154,10 @@ class TestModelChooserChooseModel:
         different.
         """
         # Call with different project IDs but custom_model_prob=1.0 (always try custom)
-        result1 = model_chooser.choose_model(
+        result1 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH, ModelType.defect_type, custom_model_prob=1.0
         )
-        result2 = model_chooser.choose_model(
+        result2 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_GLOBAL_HASH, ModelType.defect_type, custom_model_prob=1.0
         )
 
@@ -164,7 +165,7 @@ class TestModelChooserChooseModel:
         assert result1.get_model_info() == CUSTOM_DT_MODEL_TAGS
         assert result2.get_model_info() == CUSTOM_DT_MODEL_TAGS
 
-    def test_same_result_with_same_project_id_prob_0_5(
+    async def test_same_result_with_same_project_id_prob_0_5(
         self, model_chooser: ModelChooser, custom_aa_model_test: BoostingDecisionMaker
     ):
         """Test 3.
@@ -172,17 +173,17 @@ class TestModelChooserChooseModel:
         Method returns the same result if hash_source is not set, custom_model_prob is 0.5, but project_id is the same.
         """
         # Call multiple times with the same project_id and custom_model_prob=0.5
-        result1 = model_chooser.choose_model(
+        result1 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH, ModelType.auto_analysis, custom_model_prob=0.5
         )
-        result2 = model_chooser.choose_model(
+        result2 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH, ModelType.auto_analysis, custom_model_prob=0.5
         )
 
         # Should return the same model instance due to deterministic hash
         assert result1.get_model_info() == result2.get_model_info() == GLOBAL_AA_MODEL_TAGS
 
-    def test_different_results_with_different_project_id_prob_0_5(
+    async def test_different_results_with_different_project_id_prob_0_5(
         self, model_chooser: ModelChooser, custom_dt_model_test: DefectTypeModel, global_dt_model_test: DefectTypeModel
     ):
         """Test 4.
@@ -191,10 +192,10 @@ class TestModelChooserChooseModel:
         different.
         """
         # Call with different project IDs that should produce different hash results
-        result1 = model_chooser.choose_model(
+        result1 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH, ModelType.defect_type, custom_model_prob=0.5
         )
-        result2 = model_chooser.choose_model(
+        result2 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_GLOBAL_HASH, ModelType.defect_type, custom_model_prob=0.5
         )
 
@@ -204,33 +205,33 @@ class TestModelChooserChooseModel:
         assert result1.get_model_info() == CUSTOM_DT_MODEL_TAGS
         assert result2.get_model_info() == GLOBAL_DT_MODEL_TAGS
 
-    def test_same_result_with_same_hash_source_default_params(
+    async def test_same_result_with_same_hash_source_default_params(
         self, model_chooser: ModelChooser, custom_dt_model_test: DefectTypeModel
     ):
         """Test 5a: Method returns the same result when hash_source is the same and custom_model_prob is not set."""
         # Call multiple times with the same hash_source
-        result1 = model_chooser.choose_model(
+        result1 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH, ModelType.defect_type, hash_source=HASH_SOURCE_CUSTOM
         )
-        result2 = model_chooser.choose_model(
+        result2 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH, ModelType.defect_type, hash_source=HASH_SOURCE_CUSTOM
         )
 
         # Should return the same model instance
         assert result1.get_model_info() == result2.get_model_info() == CUSTOM_DT_MODEL_TAGS
 
-    def test_same_result_with_different_hash_source_prob_1_0(
+    async def test_same_result_with_different_hash_source_prob_1_0(
         self, model_chooser: ModelChooser, custom_dt_model_test: DefectTypeModel
     ):
         """Test 5b: Method returns the same result when hash_source is different but custom_model_prob is 1.0."""
         # Call with different hash sources but custom_model_prob=1.0
-        result1 = model_chooser.choose_model(
+        result1 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH,
             ModelType.defect_type,
             custom_model_prob=1.0,
             hash_source=HASH_SOURCE_CUSTOM,
         )
-        result2 = model_chooser.choose_model(
+        result2 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH,
             ModelType.defect_type,
             custom_model_prob=1.0,
@@ -240,18 +241,18 @@ class TestModelChooserChooseModel:
         # Both should try to use custom model since prob=1.0
         assert result1.get_model_info() == result2.get_model_info() == CUSTOM_DT_MODEL_TAGS
 
-    def test_same_result_with_same_hash_source_prob_0_5(
+    async def test_same_result_with_same_hash_source_prob_0_5(
         self, model_chooser: ModelChooser, custom_dt_model_test: DefectTypeModel
     ):
         """Test 5c: Method returns the same result when hash_source is the same and custom_model_prob is 0.5."""
         # Call multiple times with the same hash_source and custom_model_prob=0.5
-        result1 = model_chooser.choose_model(
+        result1 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH,
             ModelType.defect_type,
             custom_model_prob=0.5,
             hash_source=HASH_SOURCE_CUSTOM,
         )
-        result2 = model_chooser.choose_model(
+        result2 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH,
             ModelType.defect_type,
             custom_model_prob=0.5,
@@ -261,18 +262,18 @@ class TestModelChooserChooseModel:
         # Should return the same model instance
         assert result1.get_model_info() == result2.get_model_info() == CUSTOM_DT_MODEL_TAGS
 
-    def test_different_results_with_different_hash_source_prob_0_5(
+    async def test_different_results_with_different_hash_source_prob_0_5(
         self, model_chooser: ModelChooser, custom_dt_model_test: DefectTypeModel, global_dt_model_test: DefectTypeModel
     ):
         """Test 5d: Method returns different results when hash_source is different and custom_model_prob is 0.5."""
         # Call with different hash sources that should produce different hash results
-        result1 = model_chooser.choose_model(
+        result1 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH,
             ModelType.defect_type,
             custom_model_prob=0.5,
             hash_source=HASH_SOURCE_CUSTOM,
         )
-        result2 = model_chooser.choose_model(
+        result2 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH,
             ModelType.defect_type,
             custom_model_prob=0.5,
@@ -285,12 +286,12 @@ class TestModelChooserChooseModel:
         assert result1.get_model_info() == CUSTOM_DT_MODEL_TAGS
         assert result2.get_model_info() == GLOBAL_DT_MODEL_TAGS
 
-    def test_hash_source_overrides_project_id(
+    async def test_hash_source_overrides_project_id(
         self, model_chooser: ModelChooser, custom_dt_model_test: DefectTypeModel, global_dt_model_test: DefectTypeModel
     ):
         """Test 6: Test when project_id and hash_source are set and hash_source overrides project_id."""
         # Use PROJECT_ID_CUSTOM_MODEL but with HASH_SOURCE_CUSTOM (would use custom)
-        result1 = model_chooser.choose_model(
+        result1 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH,
             ModelType.defect_type,
             custom_model_prob=0.5,
@@ -298,7 +299,7 @@ class TestModelChooserChooseModel:
         )
 
         # Use PROJECT_ID_CUSTOM_MODEL but with HASH_SOURCE_GLOBAL (would use global)
-        result2 = model_chooser.choose_model(
+        result2 = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH,
             ModelType.defect_type,
             custom_model_prob=0.5,
@@ -309,7 +310,7 @@ class TestModelChooserChooseModel:
         assert result1.get_model_info() == CUSTOM_DT_MODEL_TAGS
         assert result2.get_model_info() == GLOBAL_DT_MODEL_TAGS
 
-    def test_deterministic_behavior(self, model_chooser: ModelChooser, custom_dt_model_test: DefectTypeModel):
+    async def test_deterministic_behavior(self, model_chooser: ModelChooser, custom_dt_model_test: DefectTypeModel):
         """Test that hash-based selection is deterministic and repeatable."""
         # Test with specific values to ensure deterministic behavior
         test_cases = [
@@ -323,7 +324,7 @@ class TestModelChooserChooseModel:
             # Call multiple times with the same parameters
             results: list[MlModel] = []
             for _ in range(5):
-                result = model_chooser.choose_model(
+                result = await model_chooser.choose_model(
                     project_id, ModelType.defect_type, custom_model_prob=prob, hash_source=hash_source
                 )
                 results.append(result)
@@ -332,23 +333,23 @@ class TestModelChooserChooseModel:
             result = all(r.get_model_info() == results[0].get_model_info() for r in results)
             assert result, f"Non-deterministic behavior for project_id={project_id}, hash_source={hash_source}"
 
-    def test_edge_cases(
+    async def test_edge_cases(
         self, model_chooser: ModelChooser, custom_dt_model_test: DefectTypeModel, global_dt_model_test: DefectTypeModel
     ):
         """Test edge cases with different probability values."""
         # With probability 0.0, should always return global model
-        result = model_chooser.choose_model(
+        result = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH, ModelType.defect_type, custom_model_prob=0.0
         )
         assert result.get_model_info() == GLOBAL_DT_MODEL_TAGS
 
         # With probability 100.0, should try to use custom model if available
-        result = model_chooser.choose_model(
+        result = await model_chooser.choose_model(
             PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH, ModelType.defect_type, custom_model_prob=100.0
         )
         assert result.get_model_info() == CUSTOM_DT_MODEL_TAGS
 
         # Use a project ID that has no custom model saved - should fall back to global
         project_id_no_custom = 999999999
-        result = model_chooser.choose_model(project_id_no_custom, ModelType.defect_type, custom_model_prob=1.0)
+        result = await model_chooser.choose_model(project_id_no_custom, ModelType.defect_type, custom_model_prob=1.0)
         assert result.get_model_info() == GLOBAL_DT_MODEL_TAGS

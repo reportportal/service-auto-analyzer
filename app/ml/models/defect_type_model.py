@@ -108,16 +108,16 @@ class DefectTypeModel(MlModel):
     def is_custom(self) -> bool:
         return False
 
-    def load_model(self) -> None:
+    async def load_model(self) -> None:
         if self.loaded:
             return
-        model = self._load_models(MODEL_FILES)
+        model = await self._load_models(MODEL_FILES)
         self.count_vectorizer_models = DefaultDict(get_vectorizer_model, **model[0])
         self.models = DefaultDict(get_classifier_model, **model[1])
         self._loaded = True
 
-    def save_model(self):
-        self._save_models(zip(MODEL_FILES, [self.count_vectorizer_models, self.models]))
+    async def save_model(self) -> None:
+        await self._save_models(zip(MODEL_FILES, [self.count_vectorizer_models, self.models]))
 
     def train_model(self, name: str, train_data_x: list[str], labels: list[int], random_state: int) -> float:
         self.count_vectorizer_models[name] = TfidfVectorizer(

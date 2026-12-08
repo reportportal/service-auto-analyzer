@@ -52,7 +52,7 @@ class ModelChooser:
     app_config: ApplicationConfig
     object_saver: ObjectSaver
     search_cfg: SearchConfig
-    global_models: dict[ModelType, MlModel]
+    _global_models: Optional[dict[ModelType, MlModel]]
     random_generator: np.random.Generator
 
     def __init__(
@@ -61,9 +61,20 @@ class ModelChooser:
         self.app_config = app_config
         self.search_cfg = search_cfg
         self.object_saver = object_saver or storage.create(self.app_config)
-        self.global_models = self.initialize_global_models()
+        # Loaded on the first use, constructors do not do I/O
+        self._global_models = None
 
-    def initialize_global_models(self) -> dict[ModelType, MlModel]:
+    async def _get_global_model(self, model_type: ModelType) -> MlModel:
+        """Get the global model of the type, global models are loaded on the first call.
+
+        :param model_type: The model type
+        :return: The global model
+        """
+        if self._global_models is None:
+            self._global_models = await self.initialize_global_models()
+        return self._global_models[model_type]
+
+    async def initialize_global_models(self) -> dict[ModelType, MlModel]:
         result = {}
         for model_type, folder in zip(
             [ModelType.defect_type, ModelType.suggestion, ModelType.auto_analysis],
@@ -75,13 +86,13 @@ class ModelChooser:
         ):
             if folder.strip():
                 model = GLOBAL_MODEL_MAPPING[model_type](storage.create_filesystem(folder))
-                model.load_model()
+                await model.load_model()
                 result[model_type] = model
             else:
                 result[model_type] = None
         return result
 
-    def choose_model(
+    async def choose_model(
         self,
         project_id: int,
         model_type: ModelType,
@@ -93,11 +104,11 @@ class ModelChooser:
         hash_code = hashlib.md5(use_for_hash, usedforsecurity=False).digest()
         test_value = int.from_bytes(hash_code) % 100
         if test_value <= int(custom_model_prob * 100):
-            folders = self.object_saver.get_folder_objects(f"{model_type.name}_model/", project_id)
+            folders = await self.object_saver.get_folder_objects(f"{model_type.name}_model/", project_id)
             if len(folders):
                 try:
                     model = CUSTOM_MODEL_MAPPING[model_type](storage.create(self.app_config, project_id, folders[0]))
-                    model.load_model()
+                    await model.load_model()
                     logger.debug(
                         f"Using custom model of type '{model_type.name}', for project '{project_id}', "
                         f"for hash source '{str(hash_source)}'."
@@ -109,20 +120,20 @@ class ModelChooser:
             f"Using global model of type '{model_type.name}', for project '{project_id}', "
             f"for hash source '{str(hash_source)}'."
         )
-        return self.global_models[model_type]
+        return await self._get_global_model(model_type)
 
-    def delete_old_model(self, model_type: ModelType, project_id: str | int | None = None):
-        all_folders = self.object_saver.get_folder_objects(f"{model_type.name}_model/", project_id)
+    async def delete_old_model(self, model_type: ModelType, project_id: str | int | None = None):
+        all_folders = await self.object_saver.get_folder_objects(f"{model_type.name}_model/", project_id)
         deleted_models = 0
         for folder in all_folders:
             if os.path.basename(folder.strip("/").strip("\\")).startswith(model_type.name):
-                deleted_models += int(self.object_saver.remove_folder_objects(folder, project_id))
+                deleted_models += int(await self.object_saver.remove_folder_objects(folder, project_id))
         return deleted_models
 
-    def delete_all_custom_models(self, project_id: str | int | None = None):
+    async def delete_all_custom_models(self, project_id: str | int | None = None):
         for model in CUSTOM_MODEL_MAPPING.keys():
-            self.delete_old_model(model, project_id)
+            await self.delete_old_model(model, project_id)
 
-    def get_model_info(self, model_type: ModelType, project_id: str | int | None = None):
-        all_folders = self.object_saver.get_folder_objects(f"{model_type.name}_model/", project_id)
+    async def get_model_info(self, model_type: ModelType, project_id: str | int | None = None):
+        all_folders = await self.object_saver.get_folder_objects(f"{model_type.name}_model/", project_id)
         return all_folders[0] if len(all_folders) else ""

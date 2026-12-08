@@ -198,11 +198,11 @@ def build_service(hash_match_same_test: bool, db_access: mock.Mock) -> AutoAnaly
     boosting_model.get_model_info.return_value = ["global boosting model"]
     defect_type_model = mock.Mock()
     defect_type_model.get_model_info.return_value = ["global defect type model"]
-    model_chooser = mock.Mock()
+    model_chooser = mock.AsyncMock()
     model_chooser.choose_model.side_effect = lambda project_id, model_type, **_: (
         boosting_model if model_type is ModelType.auto_analysis else defect_type_model
     )
-    namespace_finder = mock.Mock()
+    namespace_finder = mock.AsyncMock()
     namespace_finder.get_chosen_namespaces.return_value = {}
     search_config = DEFAULT_SEARCH_CONFIG.model_copy(update={"HashMatchSameTest": hash_match_same_test})
     service = AutoAnalyzerService(

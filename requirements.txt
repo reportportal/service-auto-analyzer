@@ -18,12 +18,11 @@ opensearch-py==3.2.0
 SQLAlchemy==2.1.9
 asyncpg==0.32.0
 greenlet==3.5.6 # SQLAlchemy asyncio support
-minio==7.2.11
 urllib3==2.8.0
 
-# AWS S3 client
-boto3==1.42.2
-botocore==1.42.2
+# AWS S3 client, asynchronous
+aiobotocore==3.10.0
+botocore==1.43.117 # not directly required, pinned to a release older than two weeks
 
 # OpenDAL storage client, compatible with ReportPortal service-api datastore types
 opendal==0.47.12

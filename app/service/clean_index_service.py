@@ -117,8 +117,8 @@ class CleanIndexService:
         LOGGER.info("Started deleting index")
         t_start = monotonic()
         is_index_deleted = await self.db_access.delete_index(project_id)
-        self.namespace_finder.remove_namespaces(int(project_id))
-        self.trigger_manager.delete_triggers(int(project_id))
-        self.model_chooser.delete_all_custom_models(int(project_id))
+        await self.namespace_finder.remove_namespaces(int(project_id))
+        await self.trigger_manager.delete_triggers(int(project_id))
+        await self.model_chooser.delete_all_custom_models(int(project_id))
         LOGGER.info("Finished deleting index %.2f s", monotonic() - t_start)
         return [Reply(str(int(is_index_deleted)))]

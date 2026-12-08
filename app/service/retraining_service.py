@@ -48,11 +48,11 @@ class RetrainingService:
         assert self.trigger_manager.does_trigger_exist(train_info.model_type)
         LOGGER.info(f"Started training model for {train_info.model_type} in project {train_info.project}")
         t_start = monotonic()
-        _retraining_triggering, _retraining = self.trigger_manager.get_trigger_info(train_info.model_type)
-        if _retraining_triggering.should_model_training_be_triggered(train_info):
+        _retraining_triggering, _retraining = await self.trigger_manager.get_trigger_info(train_info.model_type)
+        if await _retraining_triggering.should_model_training_be_triggered(train_info):
             LOGGER.debug(f"Should be trained: {train_info.model_dump_json()}")
-            gathered_data, training_log_info = _retraining.train(train_info)
-            _retraining_triggering.clean_triggering_info(train_info.project, gathered_data)
+            gathered_data, training_log_info = await _retraining.train(train_info)
+            await _retraining_triggering.clean_triggering_info(train_info.project, gathered_data)
             LOGGER.debug(training_log_info)
             LOGGER.info(f"Stats info: {json.dumps(training_log_info)}")
         LOGGER.info("Finished training %.2f s", monotonic() - t_start)

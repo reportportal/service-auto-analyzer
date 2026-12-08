@@ -12,9 +12,8 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-"""Base class for blob storage implementations (S3, Minio, etc.)."""
+"""Base class for blob storage implementations (S3, OpenDAL)."""
 
-import io
 import json
 import os.path
 import pickle
@@ -98,19 +97,6 @@ class BlobStorage(Storage, metaclass=ABCMeta):
             Deserialized data
         """
         return json.loads(data) if using_json else pickle.loads(data)
-
-    def create_data_stream(self, data: bytes) -> io.BytesIO:
-        """Create a BytesIO stream from data.
-
-        Args:
-            data: Data to wrap in stream
-
-        Returns:
-            BytesIO stream positioned at the start
-        """
-        data_stream = io.BytesIO(data)
-        data_stream.seek(0)
-        return data_stream
 
     def get_prefix(self, path: str) -> str:
         """Get prefix for folder operations, ensuring it ends with separator.

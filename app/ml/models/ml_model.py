@@ -28,18 +28,18 @@ class MlModel(metaclass=ABCMeta):
         self.tags = [tag.strip() for tag in tags.split(",")]
         self.object_saver = object_saver
 
-    def _load_models(self, model_files: list[str]) -> list[Any]:
+    async def _load_models(self, model_files: list[str]) -> list[Any]:
         result = []
         for file in model_files:
-            model = self.object_saver.get_project_object(file, using_json=False)
+            model = await self.object_saver.get_project_object(file, using_json=False)
             if model is None:
                 raise ValueError(f'Unable to load model "{file}".')
             result.append(model)
         return result
 
-    def _save_models(self, data: dict[str, Any] | Iterable[tuple[str, Any]]) -> None:
+    async def _save_models(self, data: dict[str, Any] | Iterable[tuple[str, Any]]) -> None:
         for file_name, object_to_save in dict(data).items():
-            self.object_saver.put_project_object(object_to_save, file_name, using_json=False)
+            await self.object_saver.put_project_object(object_to_save, file_name, using_json=False)
 
     def get_model_info(self) -> list[str]:
         folder_name = self.object_saver.path.strip("/").strip("\\").strip()
@@ -49,11 +49,11 @@ class MlModel(metaclass=ABCMeta):
         return tags
 
     @abstractmethod
-    def load_model(self) -> None:
+    async def load_model(self) -> None:
         raise NotImplementedError('"load_model" method is not implemented!')
 
     @abstractmethod
-    def save_model(self) -> None:
+    async def save_model(self) -> None:
         raise NotImplementedError('"save_model" method is not implemented!')
 
     @property

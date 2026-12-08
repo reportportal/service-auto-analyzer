@@ -153,7 +153,7 @@ def build_suggest_service(hits: list[Hit[TestItemIndexData]]) -> tuple[SuggestSe
     boosting_model.predict.side_effect = lambda data: ([1] * len(data), [[0.1, 0.9]] * len(data))
     defect_type_model = mock.Mock()
     defect_type_model.get_model_info.return_value = ["global defect type model"]
-    model_chooser = mock.Mock()
+    model_chooser = mock.AsyncMock()
     model_chooser.choose_model.side_effect = [boosting_model, defect_type_model]
     db_access = mock.Mock(spec=DbAccess)
     db_access.find_similar_items_for_suggest.return_value = hits

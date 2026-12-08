@@ -159,13 +159,13 @@ def build_service(hits: list[Hit[TestItemIndexData]], predictions: list[Any]) ->
     boosting_model.predict.side_effect = predictions
     defect_type_model = mock.Mock()
     defect_type_model.get_model_info.return_value = ["global defect type model"]
-    model_chooser = mock.Mock()
+    model_chooser = mock.AsyncMock()
     model_chooser.choose_model.side_effect = lambda project_id, model_type, **_: (
         boosting_model if model_type is ModelType.auto_analysis else defect_type_model
     )
     db_access = mock.Mock(spec=DbAccess)
     db_access.iter_analysis_candidates.return_value = async_iter([(0, hits)])
-    namespace_finder = mock.Mock()
+    namespace_finder = mock.AsyncMock()
     namespace_finder.get_chosen_namespaces.return_value = {}
     service = AutoAnalyzerService(
         model_chooser, APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access=db_access, namespace_finder=namespace_finder

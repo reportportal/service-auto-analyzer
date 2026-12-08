@@ -251,13 +251,13 @@ class SuggestService:
                 LOGGER.info(f"{len(similar_items)} items left after filtering by similarity")
 
                 boosting_config = self._get_config_for_boosting_suggests(test_item_info.analyzerConfig)
-                boosting_config["chosen_namespaces"] = self.namespace_finder.get_chosen_namespaces(
+                boosting_config["chosen_namespaces"] = await self.namespace_finder.get_chosen_namespaces(
                     test_item_info.project
                 )
 
                 predictor_class = PREDICTION_CLASSES[self.search_cfg.MlModelForSuggestions]
                 # Create predictor for suggestions
-                predictor = predictor_class(
+                predictor = await predictor_class.create(
                     model_chooser=self.model_chooser,
                     project_id=test_item_info.project,
                     boosting_config=boosting_config,

@@ -31,23 +31,23 @@ class NamespaceFinder:
     def __init__(self, app_config: ApplicationConfig, *, object_saver: Optional[ObjectSaver] = None):
         self.object_saver = object_saver or ObjectSaver(app_config)
 
-    def remove_namespaces(self, project_id: int):
-        self.object_saver.remove_project_objects([UNIQUE_WORDS_OBJECT, CHOSEN_NAMESPACES_OBJECT], project_id)
+    async def remove_namespaces(self, project_id: int):
+        await self.object_saver.remove_project_objects([UNIQUE_WORDS_OBJECT, CHOSEN_NAMESPACES_OBJECT], project_id)
 
-    def get_chosen_namespaces(self, project_id: int) -> dict[str, int]:
-        if self.object_saver.does_object_exists(CHOSEN_NAMESPACES_OBJECT, project_id):
-            return self.object_saver.get_project_object(CHOSEN_NAMESPACES_OBJECT, project_id, using_json=True)
+    async def get_chosen_namespaces(self, project_id: int) -> dict[str, int]:
+        if await self.object_saver.does_object_exists(CHOSEN_NAMESPACES_OBJECT, project_id):
+            return await self.object_saver.get_project_object(CHOSEN_NAMESPACES_OBJECT, project_id, using_json=True)
         else:
             return {}
 
-    def update_namespaces(self, project_id: int, log_words: dict[str, int]) -> None:
-        if self.object_saver.does_object_exists(UNIQUE_WORDS_OBJECT, project_id):
-            all_words = self.object_saver.get_project_object(UNIQUE_WORDS_OBJECT, project_id, using_json=True)
+    async def update_namespaces(self, project_id: int, log_words: dict[str, int]) -> None:
+        if await self.object_saver.does_object_exists(UNIQUE_WORDS_OBJECT, project_id):
+            all_words = await self.object_saver.get_project_object(UNIQUE_WORDS_OBJECT, project_id, using_json=True)
         else:
             all_words = {}
         for word in log_words:
             all_words[word] = 1
-        self.object_saver.put_project_object(all_words, UNIQUE_WORDS_OBJECT, project_id, using_json=True)
+        await self.object_saver.put_project_object(all_words, UNIQUE_WORDS_OBJECT, project_id, using_json=True)
         phrases = Phrases([w.split(".") for w in all_words], min_count=1, threshold=1)
         potential_project_namespaces = {}
         for word in all_words:
@@ -62,4 +62,6 @@ class NamespaceFinder:
             if cnt > 10:
                 chosen_namespaces[item.replace("_", ".")] = cnt
         LOGGER.debug("Chosen namespaces %s", chosen_namespaces)
-        self.object_saver.put_project_object(chosen_namespaces, CHOSEN_NAMESPACES_OBJECT, project_id, using_json=True)
+        await self.object_saver.put_project_object(
+            chosen_namespaces, CHOSEN_NAMESPACES_OBJECT, project_id, using_json=True
+        )

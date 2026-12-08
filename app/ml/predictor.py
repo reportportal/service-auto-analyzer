@@ -14,7 +14,7 @@
 
 from abc import ABCMeta, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Optional, override
+from typing import Any, ClassVar, Optional, Self, override
 
 from app.commons import logging
 from app.commons.model.db import Hit
@@ -74,6 +74,15 @@ class Predictor(metaclass=ABCMeta):
         """Initialize the predictor."""
         pass
 
+    @classmethod
+    async def create(cls, **kwargs: Any) -> Self:
+        """Create the predictor with the models it needs loaded.
+
+        :param kwargs: Parameters of the predictor class
+        :return: The predictor
+        """
+        return cls(**kwargs)
+
     @abstractmethod
     def predict(
         self,
@@ -98,6 +107,9 @@ class MlPredictor(Predictor, metaclass=ABCMeta):
     5. Return prediction results
     """
 
+    MODEL_TYPE: ClassVar[ModelType]
+    """Type of the boosting model used by the predictor."""
+
     boosting_config: dict[str, Any]
     boosting_decision_maker: BoostingDecisionMaker
     defect_type_model: DefectTypeModel
@@ -105,40 +117,60 @@ class MlPredictor(Predictor, metaclass=ABCMeta):
     def __init__(
         self,
         *,
+        boosting_config: dict[str, Any],
+        boosting_decision_maker: BoostingDecisionMaker,
+        defect_type_model: DefectTypeModel,
+    ) -> None:
+        """Initialize the predictor with its models, use `create` to choose them.
+
+        :param dict[str, Any] boosting_config: Configuration for the boosting featurizer
+        :param BoostingDecisionMaker boosting_decision_maker: Boosting model of the predictor model type
+        :param DefectTypeModel defect_type_model: Defect type model for the features
+        """
+        super().__init__()
+        self.boosting_config = boosting_config
+        self.boosting_decision_maker = boosting_decision_maker
+        self.defect_type_model = defect_type_model
+
+    @classmethod
+    async def create(  # type: ignore[override]
+        cls,
+        *,
         model_chooser: ModelChooser,
         project_id: int,
         boosting_config: dict[str, Any],
         custom_model_prob: float = 0.0,
         hash_source: int | str | None = None,
-    ) -> None:
-        """Initialize the predictor with required dependencies.
+    ) -> Self:
+        """Create the predictor with the models chosen for the project.
 
         :param ModelChooser model_chooser: Service for choosing appropriate ML models
         :param int project_id: Project identifier for model selection
         :param dict[str, Any] boosting_config: Configuration for the boosting featurizer
         :param float custom_model_prob: Probability to use custom model instead of global
         :param Optional[Union[int, str]] hash_source: Source for hash-based model selection
+        :return: The predictor
         """
-        super().__init__()
-        self.boosting_config = boosting_config
-
-        # Acquire models
-        self.boosting_decision_maker = model_chooser.choose_model(  # type: ignore[assignment]
+        boosting_decision_maker = await model_chooser.choose_model(
             project_id,
-            self.model_type,
+            cls.MODEL_TYPE,
             custom_model_prob=custom_model_prob,
             hash_source=hash_source,
         )
-        use_custom_defect_model = 1.0 if self.boosting_decision_maker.is_custom else 0.0
-        self.defect_type_model = model_chooser.choose_model(  # type: ignore[assignment]
+        use_custom_defect_model = 1.0 if boosting_decision_maker.is_custom else 0.0
+        defect_type_model = await model_chooser.choose_model(
             project_id, ModelType.defect_type, custom_model_prob=use_custom_defect_model
+        )
+        return cls(
+            boosting_config=boosting_config,
+            boosting_decision_maker=boosting_decision_maker,  # type: ignore[arg-type]
+            defect_type_model=defect_type_model,  # type: ignore[arg-type]
         )
 
     @property
-    @abstractmethod
     def model_type(self) -> ModelType:
         """Return the type of model used by this predictor."""
-        ...
+        return self.MODEL_TYPE
 
     @abstractmethod
     def create_featurizer(
@@ -212,35 +244,7 @@ class AutoAnalysisPredictor(MlPredictor):
     Uses BoostingFeaturizer for feature extraction and prediction.
     """
 
-    def __init__(
-        self,
-        model_chooser: ModelChooser,
-        project_id: int,
-        boosting_config: dict[str, Any],
-        custom_model_prob: float = 0.0,
-        hash_source: int | str | None = None,
-    ) -> None:
-        """Initialize auto analysis predictor.
-
-        :param ModelChooser model_chooser: Service for choosing appropriate ML models
-        :param int project_id: Project identifier for model selection
-        :param dict[str, Any] boosting_config: Configuration for the boosting featurizer
-        :param float custom_model_prob: Probability to use custom model instead of global
-        :param Optional[Union[int, str]] hash_source: Source for hash-based model selection
-        """
-        super().__init__(
-            model_chooser=model_chooser,
-            project_id=project_id,
-            boosting_config=boosting_config,
-            custom_model_prob=custom_model_prob,
-            hash_source=hash_source,
-        )
-
-    @property
-    @override
-    def model_type(self) -> ModelType:
-        """Return the type of model used by this predictor."""
-        return ModelType.auto_analysis
+    MODEL_TYPE = ModelType.auto_analysis
 
     @override
     def create_featurizer(
@@ -265,35 +269,7 @@ class SuggestionPredictor(MlPredictor):
     Uses SuggestBoostingFeaturizer for feature extraction and prediction.
     """
 
-    def __init__(
-        self,
-        model_chooser: ModelChooser,
-        project_id: int,
-        boosting_config: dict[str, Any],
-        custom_model_prob: float = 0.0,
-        hash_source: int | str | None = None,
-    ) -> None:
-        """Initialize suggestion predictor.
-
-        :param ModelChooser model_chooser: Service for choosing appropriate ML models
-        :param int project_id: Project identifier for model selection
-        :param dict[str, Any] boosting_config: Configuration for the boosting featurizer
-        :param float custom_model_prob: Probability to use custom model instead of global
-        :param Optional[Union[int, str]] hash_source: Source for hash-based model selection
-        """
-        super().__init__(
-            model_chooser=model_chooser,
-            project_id=project_id,
-            boosting_config=boosting_config,
-            custom_model_prob=custom_model_prob,
-            hash_source=hash_source,
-        )
-
-    @property
-    @override
-    def model_type(self) -> ModelType:
-        """Return the type of model used by this predictor."""
-        return ModelType.suggestion
+    MODEL_TYPE = ModelType.suggestion
 
     @override
     def create_featurizer(

@@ -267,16 +267,50 @@ class DefectTypeModelTraining:
         model_class: Optional[Type[DefectTypeModel]] = None,
         *,
         db_access: Optional[DbAccess] = None,
+        baseline_model: Optional[DefectTypeModel] = None,
     ) -> None:
+        """Create the training, use `create` to load the baseline model.
+
+        :param app_config: Application configuration
+        :param search_cfg: Search configuration
+        :param model_chooser: Optional chooser of the models
+        :param model_class: Class of the trained model, `CustomDefectTypeModel` by default
+        :param db_access: Optional data access, the configured one is created by default
+        :param baseline_model: Loaded global defect type model, if its folder is configured
+        """
         self.app_config = app_config
         self.search_cfg = search_cfg
         self.db_access = db_access or create_db_access(app_config, search_cfg)
-        if search_cfg.GlobalDefectTypeModelFolder:
-            baseline_model = DefectTypeModel(storage.create_filesystem(search_cfg.GlobalDefectTypeModelFolder))
-            baseline_model.load_model()
-            self.baseline_model = baseline_model
+        self.baseline_model = baseline_model
         self.model_chooser = model_chooser
         self.model_class = model_class if model_class else CustomDefectTypeModel
+
+    @classmethod
+    async def create(
+        cls,
+        app_config: ApplicationConfig,
+        search_cfg: SearchConfig,
+        model_chooser: Optional[ModelChooser] = None,
+        model_class: Optional[Type[DefectTypeModel]] = None,
+        *,
+        db_access: Optional[DbAccess] = None,
+    ) -> "DefectTypeModelTraining":
+        """Create the training with the global defect type model loaded, if its folder is configured.
+
+        :param app_config: Application configuration
+        :param search_cfg: Search configuration
+        :param model_chooser: Optional chooser of the models
+        :param model_class: Class of the trained model, `CustomDefectTypeModel` by default
+        :param db_access: Optional data access, the configured one is created by default
+        :return: The training
+        """
+        baseline_model = None
+        if search_cfg.GlobalDefectTypeModelFolder:
+            baseline_model = DefectTypeModel(storage.create_filesystem(search_cfg.GlobalDefectTypeModelFolder))
+            await baseline_model.load_model()
+        return cls(
+            app_config, search_cfg, model_chooser, model_class, db_access=db_access, baseline_model=baseline_model
+        )
 
     async def _query_data(
         self, projects: list[int], stat_data_storage: Optional[DefaultDict[str, dict[str, Any]]]
@@ -399,8 +433,8 @@ class DefectTypeModelTraining:
             train_log_info["all"]["model_saved"] = 1
             train_log_info["all"]["p_value"] = p_value_max
             if self.model_chooser:
-                self.model_chooser.delete_old_model(project_info.model_type, project_info.project)
-            new_model.save_model()
+                await self.model_chooser.delete_old_model(project_info.model_type, project_info.project)
+            await new_model.save_model()
 
         time_spent = monotonic() - start_time
         LOGGER.info("Finished for %d s", time_spent)

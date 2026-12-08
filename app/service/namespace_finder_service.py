@@ -41,5 +41,5 @@ class NamespaceFinderService:
         log_words, project_id = request_factory.prepare_log_words(launches)
         LOGGER.debug(f"Project id {project_id}")
         if project_id is not None:
-            self.namespace_finder.update_namespaces(project_id, log_words)
+            await self.namespace_finder.update_namespaces(project_id, log_words)
         LOGGER.info("Finished updating chosen namespaces %.2f s", monotonic() - t_start)

@@ -65,7 +65,7 @@ def _handler_services(processor: ServiceProcessor) -> list[Any]:
     return services
 
 
-def test_services_share_one_db_access(processor: ServiceProcessor) -> None:
+async def test_services_share_one_db_access(processor: ServiceProcessor) -> None:
     services = _handler_services(processor)
     assert {type(service).__name__ for service in services} == {
         "AutoAnalyzerService",
@@ -81,7 +81,8 @@ def test_services_share_one_db_access(processor: ServiceProcessor) -> None:
 
     retraining = processor._routing_config["train_models"]["handler"].__self__
     for trigger_manager in (retraining.trigger_manager, processor.clean_index_service.trigger_manager):
-        for _, training in trigger_manager.model_training_triggering.values():
+        for model_type in trigger_manager.triggers:
+            _, training = await trigger_manager.get_trigger_info(model_type)
             assert training.db_access is processor.db_access
 
 

@@ -56,7 +56,7 @@ def _make_search_config():
 
 async def test_train_uses_db_access_issue_history_query() -> None:
     search_cfg = _make_search_config()
-    object_saver = mock.Mock()
+    object_saver = mock.AsyncMock()
     object_saver.get_folder_objects.return_value = []
     model_chooser = ModelChooser(APP_CONFIG, search_cfg, object_saver=object_saver)
 
@@ -103,7 +103,7 @@ async def test_train_uses_db_access_issue_history_query() -> None:
         yield {"_index": "rp_123", "_id": "1001", "_source": {field: source[field] for field in query["_source"]}}
 
     with mock.patch("opensearchpy.helpers.async_scan", new=mock.Mock(side_effect=fake_scan)) as scan_mock:
-        training = DefectTypeModelTraining(
+        training = await DefectTypeModelTraining.create(
             APP_CONFIG,
             search_cfg,
             model_chooser=model_chooser,

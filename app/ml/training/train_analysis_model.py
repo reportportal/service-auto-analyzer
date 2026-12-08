@@ -491,7 +491,19 @@ class AnalysisModelTraining:
         use_baseline_features: bool = True,
         *,
         db_access: Optional[DbAccess] = None,
+        baseline_model: Optional[BoostingDecisionMaker] = None,
     ) -> None:
+        """Create the training, use `create` to load the baseline model.
+
+        :param app_config: Application configuration
+        :param search_cfg: Search configuration
+        :param model_type: Type of the trained model, suggestion or auto-analysis
+        :param model_chooser: Chooser of the models the features are built with
+        :param model_class: Class of the trained model, `CustomBoostingDecisionMaker` by default
+        :param use_baseline_features: Whether to train on the features of the baseline model
+        :param db_access: Optional data access, the configured one is created by default
+        :param baseline_model: Loaded model of the baseline folder, if it is configured
+        """
         self.app_config = app_config
         self.search_cfg = search_cfg
         self.due_proportion = 0.05
@@ -527,16 +539,11 @@ class AnalysisModelTraining:
 
         self.model_class = model_class if model_class else CustomBoostingDecisionMaker
 
-        if self.baseline_folder:
-            baseline_model = BoostingDecisionMaker(storage.create_filesystem(self.baseline_folder))
-            baseline_model.load_model()
-            self.baseline_model = baseline_model
-            # Take features from baseline model if this is retraining
-            if use_baseline_features:
-                self.features = baseline_model.feature_ids
-                self.monotonous_features = list(baseline_model.monotonous_features)
-        else:
-            self.baseline_model = None
+        self.baseline_model = baseline_model if self.baseline_folder else None
+        # Take features from baseline model if this is retraining
+        if self.baseline_model is not None and use_baseline_features:
+            self.features = self.baseline_model.feature_ids
+            self.monotonous_features = list(self.baseline_model.monotonous_features)
 
         supported_features = set(self.featurizer_class.get_supported_feature_ids())
         unsupported_features = [feature for feature in self.features if feature not in supported_features]
@@ -550,6 +557,50 @@ class AnalysisModelTraining:
 
         self.namespace_finder = namespace_finder.NamespaceFinder(app_config)
         self.model_chooser = model_chooser
+
+    @classmethod
+    async def create(
+        cls,
+        app_config: ApplicationConfig,
+        search_cfg: SearchConfig,
+        model_type: ModelType,
+        model_chooser: ModelChooser,
+        model_class: Optional[Type[BoostingDecisionMaker]] = None,
+        use_baseline_features: bool = True,
+        *,
+        db_access: Optional[DbAccess] = None,
+    ) -> "AnalysisModelTraining":
+        """Create the training with the baseline model of the model type loaded, if its folder is configured.
+
+        :param app_config: Application configuration
+        :param search_cfg: Search configuration
+        :param model_type: Type of the trained model, suggestion or auto-analysis
+        :param model_chooser: Chooser of the models the features are built with
+        :param model_class: Class of the trained model, `CustomBoostingDecisionMaker` by default
+        :param use_baseline_features: Whether to train on the features of the baseline model
+        :param db_access: Optional data access, the configured one is created by default
+        :return: The training
+        """
+        if model_type is ModelType.suggestion:
+            baseline_folder = search_cfg.SuggestBoostModelFolder
+        elif model_type is ModelType.auto_analysis:
+            baseline_folder = search_cfg.BoostModelFolder
+        else:
+            raise ValueError(f"Incorrect model type {model_type}")
+        baseline_model = None
+        if baseline_folder:
+            baseline_model = BoostingDecisionMaker(storage.create_filesystem(baseline_folder))
+            await baseline_model.load_model()
+        return cls(
+            app_config,
+            search_cfg,
+            model_type,
+            model_chooser,
+            model_class,
+            use_baseline_features,
+            db_access=db_access,
+            baseline_model=baseline_model,
+        )
 
     def _get_config_for_boosting(self, number_of_log_lines: int, namespaces) -> dict[str, Any]:
         return {
@@ -639,8 +690,8 @@ class AnalysisModelTraining:
             project_to_entries[item.project_id].append(item)
 
         for project_id, entries in project_to_entries.items():
-            namespaces = self.namespace_finder.get_chosen_namespaces(project_id)
-            raw_defect_type_model = self.model_chooser.choose_model(project_id, ModelType.defect_type)
+            namespaces = await self.namespace_finder.get_chosen_namespaces(project_id)
+            raw_defect_type_model = await self.model_chooser.choose_model(project_id, ModelType.defect_type)
             defect_type_model = cast(DefectTypeModel, raw_defect_type_model) if raw_defect_type_model else None
             project_excluded_items = excluded_items.get(project_id, set())
             requests: list[tuple[TestItemIndexData, str]] = []
@@ -836,8 +887,8 @@ class AnalysisModelTraining:
             LOGGER.info(f"Perform final training with random state: {best_random_state}")
             self._train_several_times(new_model, train_data, labels, [best_random_state])
             if self.model_chooser:
-                self.model_chooser.delete_old_model(project_info.model_type, project_info.project)
-            new_model.save_model()
+                await self.model_chooser.delete_old_model(project_info.model_type, project_info.project)
+            await new_model.save_model()
             train_log_info[METRIC]["model_saved"] = 1
         else:
             train_log_info[METRIC]["model_saved"] = 0

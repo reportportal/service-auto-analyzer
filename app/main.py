@@ -117,6 +117,10 @@ def read_model_settings() -> dict[str, Any]:
     return model_settings
 
 
+MINIO_DATASTORE_TYPE = "minio"
+S3_DATASTORE_TYPE = "s3"
+
+
 def deprecation_message(name: str, replacement: str) -> str:
     """Message of the warning about a deprecated configuration variable.
 
@@ -233,11 +237,29 @@ def build_app_config() -> ApplicationConfig:
     datastore_type = (
         getenv_with_deprecated("DATASTORE_TYPE", "ANALYZER_BINSTORE_TYPE", "ANALYZER_BINARYSTORE_TYPE") or "filesystem"
     )
+    minio_type = datastore_type == MINIO_DATASTORE_TYPE
+    if minio_type:
+        # The S3 client keeps the bucket per project layout of the removed MinIO client
+        warnings.warn(
+            f"'{MINIO_DATASTORE_TYPE}' datastore type is deprecated, use '{S3_DATASTORE_TYPE}' instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        datastore_type = S3_DATASTORE_TYPE
     datastore_endpoint = read_datastore_endpoint(datastore_type)
+    if minio_type and not datastore_endpoint:
+        # Mute Sonar about hardcoded HTTP URL, since this is a hostname inside a docker-compose file
+        datastore_endpoint = "http://minio:9000"  # NOSONAR
     datastore_region = read_datastore_region(datastore_type)
     datastore_bucket_prefix = read_datastore_bucket_prefix()
     datastore_default_bucket_name = read_datastore_default_bucket_name(datastore_bucket_prefix)
     datastore_path = (getenv_with_deprecated("DATASTORE_PATH", "FILESYSTEM_DEFAULT_PATH") or "storage").strip()
+    datastore_access_key = getenv_with_deprecated("DATASTORE_ACCESSKEY", "MINIO_ACCESS_KEY")
+    datastore_secret_key = getenv_with_deprecated("DATASTORE_SECRETKEY", "MINIO_SECRET_KEY")
+    if minio_type:
+        # Default credentials of the MinIO container of ReportPortal docker-compose files
+        datastore_access_key = datastore_access_key or "minio"
+        datastore_secret_key = datastore_secret_key or "minio123"
     return ApplicationConfig(
         # ES/OS settings
         # Mute Sonar about hardcoded HTTP URL, since this is a hostname inside a docker-compose file
@@ -286,8 +308,8 @@ def build_app_config() -> ApplicationConfig:
         datastoreBucketPrefix=datastore_bucket_prefix,
         datastoreBucketPostfix=os.getenv("DATASTORE_BUCKETPOSTFIX", ""),
         datastoreDefaultBucketName=datastore_default_bucket_name,
-        datastoreAccessKey=getenv_with_deprecated("DATASTORE_ACCESSKEY", "MINIO_ACCESS_KEY"),
-        datastoreSecretKey=getenv_with_deprecated("DATASTORE_SECRETKEY", "MINIO_SECRET_KEY"),
+        datastoreAccessKey=datastore_access_key,
+        datastoreSecretKey=datastore_secret_key,
         datastoreAzureAccountName=os.getenv("DATASTORE_AZURE_ACCOUNTNAME"),
         datastoreAzureAccountKey=os.getenv("DATASTORE_AZURE_ACCOUNTKEY"),
         datastoreAzureEndpoint=os.getenv("DATASTORE_AZURE_ENDPOINT"),

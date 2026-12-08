@@ -276,7 +276,7 @@ class BoostingHandler(AnalysisHandler):
         LOGGER.info("Os queries finished %.2f s.", monotonic() - t_start)
 
         boosting_config = self._get_config_for_boosting(launch.analyzerConfig)
-        predictor = AutoAnalysisPredictor(
+        predictor = await AutoAnalysisPredictor.create(
             model_chooser=self.model_chooser,
             project_id=launch.project,
             boosting_config=boosting_config,
@@ -291,7 +291,7 @@ class BoostingHandler(AnalysisHandler):
                 t_start_item = monotonic()
                 stats.processed_time += candidate.timeProcessed
                 if launch.project not in context.chosen_namespaces:
-                    context.chosen_namespaces[launch.project] = self.namespace_finder.get_chosen_namespaces(
+                    context.chosen_namespaces[launch.project] = await self.namespace_finder.get_chosen_namespaces(
                         launch.project
                     )
                 boosting_config["chosen_namespaces"] = context.chosen_namespaces[launch.project]

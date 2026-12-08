@@ -27,9 +27,25 @@ from app.storage import ObjectSaver
 logger = logging.getLogger("analyzerApp.triggerManager")
 
 
+TRIGGER_SETTINGS: dict[ModelType, tuple[str, int, int]] = {
+    ModelType.defect_type: ("defect_type_trigger_info", 100, 100),
+    ModelType.suggestion: ("suggestion_trigger_info", 100, 50),
+    ModelType.auto_analysis: ("auto_analysis_trigger_info", 300, 100),
+}
+"""Name of the stored trigger information, start number and accumulated difference of each model type."""
+
+
 class TriggerManager:
+    """Triggers of model trainings, and the trainings themselves, which are created on the first use: they load the
+    baseline models."""
+
     object_saver: ObjectSaver
-    model_training_triggering: dict[ModelType, tuple[RetrainingTriggering, Any]]
+    triggers: dict[ModelType, RetrainingTriggering]
+    _trainings: dict[ModelType, Any]
+    _model_chooser: ModelChooser
+    _app_config: ApplicationConfig
+    _search_cfg: SearchConfig
+    _db_access: Optional[DbAccess]
 
     def __init__(
         self,
@@ -41,37 +57,42 @@ class TriggerManager:
         db_access: Optional[DbAccess] = None,
     ):
         self.object_saver = object_saver or ObjectSaver(app_config)
-        self.model_training_triggering = {
-            ModelType.defect_type: (
-                RetrainingTriggering(
-                    self.object_saver, "defect_type_trigger_info", start_number=100, accumulated_difference=100
-                ),
-                DefectTypeModelTraining(app_config, search_cfg, model_chooser, db_access=db_access),
-            ),
-            ModelType.suggestion: (
-                RetrainingTriggering(
-                    self.object_saver, "suggestion_trigger_info", start_number=100, accumulated_difference=50
-                ),
-                AnalysisModelTraining(
-                    app_config, search_cfg, ModelType.suggestion, model_chooser, db_access=db_access
-                ),
-            ),
-            ModelType.auto_analysis: (
-                RetrainingTriggering(
-                    self.object_saver, "auto_analysis_trigger_info", start_number=300, accumulated_difference=100
-                ),
-                AnalysisModelTraining(
-                    app_config, search_cfg, ModelType.auto_analysis, model_chooser, db_access=db_access
-                ),
-            ),
+        self._model_chooser = model_chooser
+        self._app_config = app_config
+        self._search_cfg = search_cfg
+        self._db_access = db_access
+        self.triggers = {
+            model_type: RetrainingTriggering(
+                self.object_saver, name, start_number=start_number, accumulated_difference=accumulated_difference
+            )
+            for model_type, (name, start_number, accumulated_difference) in TRIGGER_SETTINGS.items()
         }
+        self._trainings = {}
 
-    def does_trigger_exist(self, model: ModelType):
-        return model in self.model_training_triggering
+    def does_trigger_exist(self, model: ModelType) -> bool:
+        return model in self.triggers
 
-    def get_trigger_info(self, model: ModelType) -> tuple[RetrainingTriggering, Any]:
-        return self.model_training_triggering[model]
+    async def _create_training(self, model: ModelType) -> Any:
+        if model is ModelType.defect_type:
+            return await DefectTypeModelTraining.create(
+                self._app_config, self._search_cfg, self._model_chooser, db_access=self._db_access
+            )
+        return await AnalysisModelTraining.create(
+            self._app_config, self._search_cfg, model, self._model_chooser, db_access=self._db_access
+        )
 
-    def delete_triggers(self, project_id: int):
-        for trigger_info in self.model_training_triggering.values():
-            trigger_info[0].remove_triggering_info(project_id)
+    async def get_trigger_info(self, model: ModelType) -> tuple[RetrainingTriggering, Any]:
+        """Get the trigger and the training of a model type, the training is created on the first call.
+
+        :param model: The model type
+        :return: The trigger and the training
+        """
+        training = self._trainings.get(model)
+        if training is None:
+            training = await self._create_training(model)
+            self._trainings[model] = training
+        return self.triggers[model], training
+
+    async def delete_triggers(self, project_id: int) -> None:
+        for trigger in self.triggers.values():
+            await trigger.remove_triggering_info(project_id)

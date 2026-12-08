@@ -32,6 +32,7 @@ from app.service.retraining_service import RetrainingService
 from app.service.search_service import SearchService
 from app.service.suggest_patterns_service import SuggestPatternsService
 from app.service.suggest_service import SuggestService
+from app.storage.object_saver import close_storages
 
 LOGGER = logging.getLogger("analyzerApp.processor")
 
@@ -282,9 +283,10 @@ class ServiceProcessor:
         return cls(app_config, search_config, services_to_init=services_to_init)
 
     async def aclose(self) -> None:
-        """Release the connections of the data access."""
+        """Release the connections of the data access and of the storages."""
         if self._db_access is not None:
             await self._db_access.aclose()
+        await close_storages()
 
     @property
     def model_chooser(self) -> model_chooser.ModelChooser:

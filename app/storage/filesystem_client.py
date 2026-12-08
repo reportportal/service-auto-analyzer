@@ -27,6 +27,8 @@ logger = logging.getLogger("analyzerApp.filesystemSaver")
 
 
 class FilesystemSaver(Storage):
+    """Storage in local folders. Local disk access blocks only the task of the worker, so it stays synchronous."""
+
     _base_path: str
 
     def __init__(self, app_config: ApplicationConfig) -> None:
@@ -36,13 +38,13 @@ class FilesystemSaver(Storage):
     def get_path(self, object_name: str, bucket) -> str:
         return unify_path_separator(str(os.path.join(self._base_path, self._get_project_name(bucket), object_name)))
 
-    def remove_project_objects(self, bucket: str, object_names: list[str]) -> None:
+    async def remove_project_objects(self, bucket: str, object_names: list[str]) -> None:
         for filename in object_names:
             object_name_full = self.get_path(filename, bucket)
             if os.path.exists(object_name_full):
                 os.remove(object_name_full)
 
-    def put_project_object(self, data: Any, bucket: str, object_name: str, using_json: bool = False) -> None:
+    async def put_project_object(self, data: Any, bucket: str, object_name: str, using_json: bool = False) -> None:
         path = self.get_path(object_name, bucket)
         folder_to_save = unify_path_separator(os.path.dirname(path))
         if folder_to_save:
@@ -55,17 +57,17 @@ class FilesystemSaver(Storage):
                 pickle.dump(data, f)
         logger.debug('Saved into folder "%s" with name "%s": %s', bucket, object_name, data)
 
-    def get_project_object(self, bucket: str, object_name: str, using_json: bool = False) -> object | None:
+    async def get_project_object(self, bucket: str, object_name: str, using_json: bool = False) -> object | None:
         filename = self.get_path(object_name, bucket)
         if not utils.validate_file(filename):
             raise ValueError(f"Unable to get file: {filename}")
         with open(filename, "rb") as f:
             return json.loads(f.read()) if using_json else pickle.load(f)
 
-    def does_object_exists(self, bucket: str, object_name: str) -> bool:
+    async def does_object_exists(self, bucket: str, object_name: str) -> bool:
         return os.path.exists(self.get_path(object_name, bucket))
 
-    def get_folder_objects(self, bucket: str, folder: str) -> list[str]:
+    async def get_folder_objects(self, bucket: str, folder: str) -> list[str]:
         path = self.get_path(folder, bucket)
         if unify_path_separator(folder).endswith("/"):
             # The "folder" is a folder, list it
@@ -78,7 +80,7 @@ class FilesystemSaver(Storage):
                 return [file_name for file_name in os.listdir(folder_to_check) if file_name.startswith(folder)]
         return []
 
-    def remove_folder_objects(self, bucket: str, folder: str) -> bool:
+    async def remove_folder_objects(self, bucket: str, folder: str) -> bool:
         folder_name = self.get_path(folder, bucket)
         if os.path.exists(folder_name):
             shutil.rmtree(folder_name, ignore_errors=True)

@@ -263,9 +263,9 @@ def test_datastore_new_variables_win_over_deprecated(datastore_environment: pyte
 @pytest.mark.parametrize(
     "variables, expected",
     [
-        ({"ANALYZER_BINSTORE_TYPE": "minio"}, {"type": "minio"}),
-        ({"ANALYZER_BINARYSTORE_TYPE": "minio"}, {"type": "minio"}),
-        ({"ANALYZER_BINSTORE_TYPE": "minio", "ANALYZER_BINARYSTORE_TYPE": "s3"}, {"type": "minio"}),
+        ({"ANALYZER_BINSTORE_TYPE": "minio"}, {"type": "s3"}),
+        ({"ANALYZER_BINARYSTORE_TYPE": "minio"}, {"type": "s3"}),
+        ({"ANALYZER_BINSTORE_TYPE": "minio", "ANALYZER_BINARYSTORE_TYPE": "s3"}, {"type": "s3"}),
         ({"MINIO_SHORT_HOST": "minio:9000"}, {"endpoint": "http://minio:9000"}),
         ({"MINIO_SHORT_HOST": "minio:9000", "MINIO_USE_TLS": "true"}, {"endpoint": "https://minio:9000"}),
         ({"MINIO_USE_TLS": "true"}, {}),
@@ -332,7 +332,6 @@ def test_datastore_bucket_postfix(datastore_environment: pytest.MonkeyPatch):
     "datastore_type, endpoint, region",
     [
         ("filesystem", None, None),
-        ("minio", None, None),
         ("s3", None, None),
         ("s3-compatible", "http://minio:9000", "us-east-1"),
         ("aws-s3", None, "us-east-1"),
@@ -349,6 +348,39 @@ def test_datastore_type_defaults(
 
     assert app_config.datastoreEndpoint == endpoint
     assert app_config.datastoreRegion == region
+
+
+def test_minio_datastore_type_is_s3_with_minio_defaults(datastore_environment: pytest.MonkeyPatch):
+    datastore_environment.setenv("DATASTORE_TYPE", "minio")
+
+    with pytest.warns(DeprecationWarning, match="'minio' datastore type is deprecated, use 's3' instead."):
+        app_config = main.build_app_config()
+
+    settings = datastore_settings(app_config)
+    assert {name: settings[name] for name in ("type", "endpoint", "access_key", "secret_key")} == {
+        "type": "s3",
+        "endpoint": "http://minio:9000",
+        "access_key": "minio",
+        "secret_key": "minio123",
+    }
+
+
+def test_minio_datastore_type_keeps_configured_settings(datastore_environment: pytest.MonkeyPatch):
+    datastore_environment.setenv("DATASTORE_TYPE", "minio")
+    datastore_environment.setenv("DATASTORE_ENDPOINT", "https://storage.example.com")
+    datastore_environment.setenv("DATASTORE_ACCESSKEY", "access")
+    datastore_environment.setenv("DATASTORE_SECRETKEY", "secret")
+
+    with pytest.warns(DeprecationWarning):
+        app_config = main.build_app_config()
+
+    settings = datastore_settings(app_config)
+    assert {name: settings[name] for name in ("type", "endpoint", "access_key", "secret_key")} == {
+        "type": "s3",
+        "endpoint": "https://storage.example.com",
+        "access_key": "access",
+        "secret_key": "secret",
+    }
 
 
 @pytest.mark.parametrize("datastore_type", ["s3-compatible", "aws-s3"])

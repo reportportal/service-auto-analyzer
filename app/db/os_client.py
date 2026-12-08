@@ -16,7 +16,6 @@
 
 import json
 import traceback
-from datetime import datetime, timezone
 from logging import DEBUG
 from time import monotonic
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
@@ -38,6 +37,7 @@ from app.commons.model.test_item_index import (
     TestItemIndexData,
 )
 from app.utils import file_utils, url_utils
+from app.utils.date_utils import parse_datetime
 
 INDEX_SETTINGS_FILE = "index_settings.json"
 TEST_ITEM_INDEX_MAPPINGS_FILE = "test_item_index_mappings.json"
@@ -970,27 +970,6 @@ class OsClient:
         LOGGER.info(f"Deleted logs from {changed} test items in {round(monotonic() - t_start, 2)} sec")
         return changed
 
-    @staticmethod
-    def _normalize_datetime(value: str) -> Optional[datetime]:
-        """Parse and normalize datetime strings to naive UTC for comparisons."""
-        try:
-            normalized = value.replace("Z", "+00:00")
-            parsed = datetime.fromisoformat(normalized)
-        except ValueError:
-            parsed = None
-
-        if parsed is None:
-            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
-                try:
-                    parsed = datetime.strptime(value, fmt)
-                    break
-                except ValueError:
-                    continue
-
-        if parsed and parsed.tzinfo:
-            return parsed.astimezone(timezone.utc).replace(tzinfo=None)
-        return parsed
-
     def delete_by_log_time_range(self, project_id: str | int, start_date: str, end_date: str) -> int:
         """
         Delete logs by log_time range and remove Test Items that become empty.
@@ -1000,14 +979,14 @@ class OsClient:
         :param end_date: End of the log_time interval
         :return: Number of deleted logs
         """
-        start_dt = self._normalize_datetime(start_date)
-        end_dt = self._normalize_datetime(end_date)
+        start_dt = parse_datetime(start_date)
+        end_dt = parse_datetime(end_date)
 
         def is_in_range(log: LogData) -> bool:
             log_time = log.log_time
             if not log_time:
                 return False
-            log_dt = self._normalize_datetime(log_time)
+            log_dt = parse_datetime(log_time)
             if start_dt and end_dt and log_dt:
                 return start_dt <= log_dt <= end_dt
             return start_date <= log_time <= end_date

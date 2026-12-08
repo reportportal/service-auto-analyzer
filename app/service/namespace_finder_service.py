@@ -33,7 +33,7 @@ class NamespaceFinderService:
     ):
         self.namespace_finder = namespace_finder or NamespaceFinder(app_config)
 
-    def update_chosen_namespaces(self, launches: list[Launch]) -> None:
+    async def update_chosen_namespaces(self, launches: list[Launch]) -> None:
         project_ids_str = ", ".join({str(launch.project) for launch in launches})
         launch_ids_str = ", ".join({str(launch.launchId) for launch in launches})
         LOGGER.info(f"Started updating chosen namespaces for projects '{project_ids_str}', launches: {launch_ids_str}")

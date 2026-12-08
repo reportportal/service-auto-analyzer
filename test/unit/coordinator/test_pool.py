@@ -14,12 +14,15 @@
 
 """Worker selection of the pool, with mocked worker processes."""
 
+import asyncio
+from typing import Any
 from unittest import mock
 
 import pytest
 
-from app.commons.model.processing import ProcessingItem
-from app.coordinator.pool import WorkerPool
+from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
+from app.commons.model.processing import ProcessingItem, ProcessingResult, Reply
+from app.coordinator.pool import InlinePool, WorkerPool, WorkerSlot
 
 
 def item(number: int) -> ProcessingItem:
@@ -32,6 +35,18 @@ def item(number: int) -> ProcessingItem:
         msg_correlation_id="msg",
         item=b"{}",
         lane="1",
+    )
+
+
+def echo_item(number: int) -> ProcessingItem:
+    return ProcessingItem(
+        priority=0,
+        number=number,
+        routing_key="noop_echo",
+        reply_to=None,
+        log_correlation_id="log",
+        msg_correlation_id="msg",
+        item=b'"A"',
     )
 
 
@@ -90,3 +105,32 @@ def test_send_failure_reports_the_worker_lost_with_its_task():
 
     on_lost.assert_called_once_with(slot)
     assert slot.item is task  # The coordinator takes the task from the slot to retry it
+
+
+async def test_inline_pool_runs_all_tasks_on_one_loop_of_its_own(monkeypatch):
+    async def loop_id(_: Any) -> list[Reply]:
+        return [Reply(str(id(asyncio.get_running_loop())))]
+
+    monkeypatch.setattr("app.service.processor.echo", loop_id)
+    pool = InlinePool(ApplicationConfig(), SearchConfig(), {"noop_echo"})
+    results: list[ProcessingResult] = []
+    done = asyncio.Event()
+
+    def on_result(slot: WorkerSlot, result: ProcessingResult) -> None:
+        # The coordinator frees the slot when it takes the result
+        slot.item = None
+        results.append(result)
+        done.set()
+
+    pool.bind(on_result, mock.Mock())
+    await pool.start()
+    for number in (1, 2):
+        done.clear()
+        pool.submit(echo_item(number))
+        await done.wait()
+    await pool.shutdown()
+
+    assert [result.number for result in results] == [1, 2]
+    loop_ids = {reply.payload for result in results for reply in result.result or []}
+    assert len(loop_ids) == 1
+    assert loop_ids != {str(id(asyncio.get_running_loop()))}

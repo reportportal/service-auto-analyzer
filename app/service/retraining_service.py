@@ -44,7 +44,7 @@ class RetrainingService:
             model_chooser, app_config=self.app_config, search_cfg=self.search_cfg, db_access=db_access
         )
 
-    def train_models(self, train_info: TrainInfo) -> None:
+    async def train_models(self, train_info: TrainInfo) -> None:
         assert self.trigger_manager.does_trigger_exist(train_info.model_type)
         LOGGER.info(f"Started training model for {train_info.model_type} in project {train_info.project}")
         t_start = monotonic()

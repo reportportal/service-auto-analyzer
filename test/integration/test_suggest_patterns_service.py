@@ -84,7 +84,7 @@ def suggest_patterns_service(db_access_mock: mock.Mock) -> SuggestPatternsServic
     return SuggestPatternsService(APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access=db_access_mock)
 
 
-def test_suggest_patterns_calls_correct_services(
+async def test_suggest_patterns_calls_correct_services(
     suggest_patterns_service: SuggestPatternsService,
     db_access_mock: mock.Mock,
     test_data: dict[str, dict[str, dict[str, str]]],
@@ -101,7 +101,7 @@ def test_suggest_patterns_calls_correct_services(
     db_access_mock.iter_items_by_issue_types.return_value = items
 
     # Execute the method
-    result = reply_model(suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)
+    result = reply_model(await suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)
 
     db_access_mock.iter_items_by_issue_types.assert_called_once_with(test_project_id, ALL_BASE_ISSUE_TYPES)
 
@@ -112,7 +112,7 @@ def test_suggest_patterns_calls_correct_services(
     assert isinstance(result.suggestionsWithoutLabels, list), "suggestionsWithoutLabels should be a list"
 
 
-def test_suggest_patterns_with_nonexistent_index(
+async def test_suggest_patterns_with_nonexistent_index(
     suggest_patterns_service: SuggestPatternsService,
     db_access_mock: mock.Mock,
 ) -> None:
@@ -121,7 +121,7 @@ def test_suggest_patterns_with_nonexistent_index(
     db_access_mock.iter_items_by_issue_types.return_value = []
 
     # Execute the method
-    result = reply_model(suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)
+    result = reply_model(await suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)
 
     # Verify search was called
     db_access_mock.iter_items_by_issue_types.assert_called_once_with(test_project_id, ALL_BASE_ISSUE_TYPES)
@@ -131,7 +131,7 @@ def test_suggest_patterns_with_nonexistent_index(
     assert result.suggestionsWithoutLabels == [], "suggestionsWithoutLabels should be empty for non-existent index"
 
 
-def test_suggest_patterns_filters_and_aggregates_exceptions(
+async def test_suggest_patterns_filters_and_aggregates_exceptions(
     suggest_patterns_service: SuggestPatternsService,
     db_access_mock: mock.Mock,
 ) -> None:
@@ -147,7 +147,7 @@ def test_suggest_patterns_filters_and_aggregates_exceptions(
     db_access_mock.iter_items_by_issue_types.return_value = items
 
     # Execute the method
-    result = reply_model(suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)
+    result = reply_model(await suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)
 
     # Verify search was called once
     db_access_mock.iter_items_by_issue_types.assert_called_once_with(test_project_id, ALL_BASE_ISSUE_TYPES)
@@ -166,7 +166,7 @@ def test_suggest_patterns_filters_and_aggregates_exceptions(
     ), "Should have some suggestions"
 
 
-def test_suggest_patterns_with_empty_results(
+async def test_suggest_patterns_with_empty_results(
     suggest_patterns_service: SuggestPatternsService,
     db_access_mock: mock.Mock,
 ) -> None:
@@ -176,7 +176,7 @@ def test_suggest_patterns_with_empty_results(
     db_access_mock.iter_items_by_issue_types.return_value = []
 
     # Execute the method
-    result = reply_model(suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)
+    result = reply_model(await suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)
 
     # Verify search was called once
     db_access_mock.iter_items_by_issue_types.assert_called_once_with(test_project_id, ALL_BASE_ISSUE_TYPES)

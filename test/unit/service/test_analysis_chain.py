@@ -154,45 +154,45 @@ def test_last_handler_returns_its_remaining_items() -> None:
     assert get_ids(remaining) == [1]
 
 
-def test_service_publishes_results_of_all_handlers_once() -> None:
+async def test_service_publishes_results_of_all_handlers_once() -> None:
     chain = ResolvingHandler("first", {1}, next_handler=ResolvingHandler("last", {3}))
     service = build_service(chain)
 
-    replies = service.analyze_logs([build_launch(1, [1, 2]), build_launch(2, [3, 4])])
+    replies = await service.analyze_logs([build_launch(1, [1, 2]), build_launch(2, [3, 4])])
 
     assert get_published_item_ids(replies) == [1, 3]
     assert chain.received == [[1, 2], [3, 4]]
 
 
-def test_service_skips_chain_for_launch_without_logs() -> None:
+async def test_service_skips_chain_for_launch_without_logs() -> None:
     chain = ResolvingHandler("only", {1})
     service = build_service(chain)
 
-    replies = service.analyze_logs([build_launch(1, [5], with_logs=False), build_launch(2, [1])])
+    replies = await service.analyze_logs([build_launch(1, [5], with_logs=False), build_launch(2, [1])])
 
     assert chain.received == [[1]]
     assert get_published_item_ids(replies) == [1]
 
 
-def test_service_caps_items_to_process_across_launches() -> None:
+async def test_service_caps_items_to_process_across_launches() -> None:
     chain = ResolvingHandler("only", {1, 2, 3, 4})
     service = build_service(chain, max_items=3)
 
-    replies = service.analyze_logs([build_launch(1, [1, 2]), build_launch(2, [3, 4]), build_launch(3, [5])])
+    replies = await service.analyze_logs([build_launch(1, [1, 2]), build_launch(2, [3, 4]), build_launch(3, [5])])
 
     assert chain.received == [[1, 2], [3]]
     assert get_published_item_ids(replies) == [1, 2, 3]
 
 
-def test_service_publishes_empty_results_when_chain_fails() -> None:
+async def test_service_publishes_empty_results_when_chain_fails() -> None:
     service = build_service(FailingHandler())
 
-    replies = service.analyze_logs([build_launch(1, [1])])
+    replies = await service.analyze_logs([build_launch(1, [1])])
 
     assert get_published_item_ids(replies) == []
 
 
-def test_service_shares_chosen_namespaces_cache_between_launches() -> None:
+async def test_service_shares_chosen_namespaces_cache_between_launches() -> None:
     contexts: list[AnalysisContext] = []
 
     class RecordingHandler(ResolvingHandler):
@@ -204,7 +204,7 @@ def test_service_shares_chosen_namespaces_cache_between_launches() -> None:
 
     service = build_service(RecordingHandler("only", set()))
 
-    service.analyze_logs([build_launch(1, [1]), build_launch(2, [2])])
+    await service.analyze_logs([build_launch(1, [1]), build_launch(2, [2])])
 
     assert len(contexts) == 2
     assert contexts[0].chosen_namespaces is contexts[1].chosen_namespaces
@@ -256,7 +256,7 @@ def test_launch_stats_report() -> None:
     assert json.loads(json.dumps(report)) == report
 
 
-def test_service_counts_results_by_handler(caplog: pytest.LogCaptureFixture) -> None:
+async def test_service_counts_results_by_handler(caplog: pytest.LogCaptureFixture) -> None:
     contexts: list[AnalysisContext] = []
 
     class RecordingHandler(ResolvingHandler):
@@ -270,17 +270,17 @@ def test_service_counts_results_by_handler(caplog: pytest.LogCaptureFixture) -> 
     service = build_service(chain)
 
     with caplog.at_level(logging.INFO, logger="analyzerApp.autoAnalyzerService"):
-        service.analyze_logs([build_launch(1, [1, 2]), build_launch(2, [3, 4])])
+        await service.analyze_logs([build_launch(1, [1, 2]), build_launch(2, [3, 4])])
 
     assert [dict(context.stats.handler_results) for context in contexts] == [{"first": 1, "last": 1}, {"first": 1}]
     assert [context.stats.not_found for context in contexts] == [0, 1]
     assert "Finished analysis for 2 launches with 3 results: first 2, last 1" in caplog.messages
 
 
-def test_service_summary_without_results(caplog: pytest.LogCaptureFixture) -> None:
+async def test_service_summary_without_results(caplog: pytest.LogCaptureFixture) -> None:
     service = build_service(ResolvingHandler("only", set()))
 
     with caplog.at_level(logging.INFO, logger="analyzerApp.autoAnalyzerService"):
-        service.analyze_logs([build_launch(1, [1])])
+        await service.analyze_logs([build_launch(1, [1])])
 
     assert "Finished analysis for 1 launches with 0 results." in caplog.messages

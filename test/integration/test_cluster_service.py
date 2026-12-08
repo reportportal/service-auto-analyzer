@@ -75,7 +75,7 @@ def cluster_service(mocked_opensearch_client: mock.Mock) -> ClusterService:
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_calls_correct_services(
+async def test_find_clusters_calls_correct_services(
     mock_bulk,
     cluster_service: ClusterService,
     mocked_opensearch_client: mock.Mock,
@@ -92,7 +92,7 @@ def test_find_clusters_calls_correct_services(
     mock_bulk.return_value = (10, [])  # (success_count, errors)
 
     # Execute the method
-    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+    result = reply_model(await cluster_service.find_clusters(launch_info), ClusterResult)
 
     # Verify similar items were searched with one multi search, which has one query per group.
     # In our test data, after grouping by exception type and then clustering by message similarity:
@@ -224,7 +224,7 @@ def test_find_clusters_calls_correct_services(
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_with_nonexistent_index(
+async def test_find_clusters_with_nonexistent_index(
     mock_bulk,
     cluster_service: ClusterService,
     mocked_opensearch_client: mock.Mock,
@@ -237,7 +237,7 @@ def test_find_clusters_with_nonexistent_index(
     respond_to_every_query(mocked_opensearch_client, test_data["search_results_no_similar_items"])
 
     # Execute the method
-    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+    result = reply_model(await cluster_service.find_clusters(launch_info), ClusterResult)
 
     # Verify nothing was searched and bulk was NOT called since index doesn't exist
     mocked_opensearch_client.msearch.assert_not_called()
@@ -251,7 +251,7 @@ def test_find_clusters_with_nonexistent_index(
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_with_no_similar_items(
+async def test_find_clusters_with_no_similar_items(
     mock_bulk,
     cluster_service: ClusterService,
     mocked_opensearch_client: mock.Mock,
@@ -267,7 +267,7 @@ def test_find_clusters_with_no_similar_items(
     mock_bulk.return_value = (4, [])  # (success_count, errors)
 
     # Execute the method
-    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+    result = reply_model(await cluster_service.find_clusters(launch_info), ClusterResult)
 
     # Verify similar items were searched
     # With the same test data as test_find_clusters_calls_correct_services:
@@ -306,7 +306,7 @@ def test_find_clusters_with_no_similar_items(
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_with_for_update_mode(
+async def test_find_clusters_with_for_update_mode(
     mock_bulk,
     cluster_service: ClusterService,
     mocked_opensearch_client: mock.Mock,
@@ -322,7 +322,7 @@ def test_find_clusters_with_for_update_mode(
     mock_bulk.return_value = (2, [])  # (success_count, errors)
 
     # Execute the method
-    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+    result = reply_model(await cluster_service.find_clusters(launch_info), ClusterResult)
 
     # Verify similar items were searched
     # With 1 log (test item 6005 with IOException), there is 1 group, so 1 query
@@ -356,7 +356,7 @@ def test_find_clusters_with_for_update_mode(
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_with_clean_numbers_mode(
+async def test_find_clusters_with_clean_numbers_mode(
     mock_bulk,
     cluster_service: ClusterService,
     mocked_opensearch_client: mock.Mock,
@@ -373,7 +373,7 @@ def test_find_clusters_with_clean_numbers_mode(
     mock_bulk.return_value = (2, [])  # (success_count, errors)
 
     # Execute the method
-    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+    result = reply_model(await cluster_service.find_clusters(launch_info), ClusterResult)
 
     # Verify similar items were searched
     # With cleanNumbers=True, logs become more similar, reducing the number of groups
@@ -417,7 +417,7 @@ def test_find_clusters_with_clean_numbers_mode(
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_verifies_bulk_chunk_size(
+async def test_find_clusters_verifies_bulk_chunk_size(
     mock_bulk,
     cluster_service: ClusterService,
     mocked_opensearch_client: mock.Mock,
@@ -434,7 +434,7 @@ def test_find_clusters_verifies_bulk_chunk_size(
     mock_bulk.return_value = (1, [])  # (success_count, errors)
 
     # Execute the method
-    cluster_service.find_clusters(launch_info)
+    await cluster_service.find_clusters(launch_info)
 
     # Verify bulk was called with correct chunk_size parameter
     mock_bulk.assert_called_once()
@@ -505,7 +505,7 @@ def get_bulk_bodies(mock_bulk: mock.Mock) -> tuple[list[dict[str, Any]], list[di
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_merges_small_logs_of_one_level(
+async def test_find_clusters_merges_small_logs_of_one_level(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
     """EPMRPP-122245: small logs of one level of a Test Item are united into one cluster."""
@@ -522,7 +522,7 @@ def test_find_clusters_merges_small_logs_of_one_level(
     respond_to_every_query(mocked_opensearch_client, NO_HITS)
     mock_bulk.return_value = (1, [])
 
-    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+    result = reply_model(await cluster_service.find_clusters(launch_info), ClusterResult)
 
     assert len(result.clusters) == 1, "small logs of one level should give exactly 1 cluster"
     cluster = result.clusters[0]
@@ -553,7 +553,7 @@ def test_find_clusters_merges_small_logs_of_one_level(
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_creates_cluster_per_level_for_small_logs(
+async def test_find_clusters_creates_cluster_per_level_for_small_logs(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
     """EPMRPP-74489: small logs of different levels in one Test Item give a cluster per level."""
@@ -563,7 +563,7 @@ def test_find_clusters_creates_cluster_per_level_for_small_logs(
     respond_to_every_query(mocked_opensearch_client, NO_HITS)
     mock_bulk.return_value = (1, [])
 
-    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+    result = reply_model(await cluster_service.find_clusters(launch_info), ClusterResult)
 
     assert len(result.clusters) == 2, "small logs of two levels should give exactly 2 clusters"
     assert sorted(cluster.logIds for cluster in result.clusters) == [[7001], [7002]]
@@ -576,7 +576,7 @@ def test_find_clusters_creates_cluster_per_level_for_small_logs(
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_drops_small_logs_of_level_with_big_log(
+async def test_find_clusters_drops_small_logs_of_level_with_big_log(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
     """EPMRPP-74485: a big log has priority over small logs of the same level."""
@@ -586,7 +586,7 @@ def test_find_clusters_drops_small_logs_of_level_with_big_log(
     respond_to_every_query(mocked_opensearch_client, NO_HITS)
     mock_bulk.return_value = (1, [])
 
-    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+    result = reply_model(await cluster_service.find_clusters(launch_info), ClusterResult)
 
     assert len(result.clusters) == 1, "only the big log should give a cluster"
     assert result.clusters[0].logIds == [7002]
@@ -602,7 +602,7 @@ def test_find_clusters_drops_small_logs_of_level_with_big_log(
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_treats_similar_big_logs_of_one_item_as_one_log(
+async def test_find_clusters_treats_similar_big_logs_of_one_item_as_one_log(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
     """Big logs of one Test Item at or above the similarity threshold are deduplicated into the last one."""
@@ -614,7 +614,7 @@ def test_find_clusters_treats_similar_big_logs_of_one_item_as_one_log(
     respond_to_every_query(mocked_opensearch_client, NO_HITS)
     mock_bulk.return_value = (1, [])
 
-    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+    result = reply_model(await cluster_service.find_clusters(launch_info), ClusterResult)
 
     assert len(result.clusters) == 1, "similar big logs should give exactly 1 cluster"
     assert result.clusters[0].logIds == [7002]
@@ -622,7 +622,7 @@ def test_find_clusters_treats_similar_big_logs_of_one_item_as_one_log(
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_keeps_different_big_logs_of_one_item_apart(
+async def test_find_clusters_keeps_different_big_logs_of_one_item_apart(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
     """Big logs of one Test Item below the similarity threshold give separate clusters."""
@@ -636,14 +636,14 @@ def test_find_clusters_keeps_different_big_logs_of_one_item_apart(
     respond_to_every_query(mocked_opensearch_client, NO_HITS)
     mock_bulk.return_value = (1, [])
 
-    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+    result = reply_model(await cluster_service.find_clusters(launch_info), ClusterResult)
 
     assert len(result.clusters) == 2, "different big logs should give exactly 2 clusters"
     assert sorted(cluster.logIds for cluster in result.clusters) == [[7001], [7002]]
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_groups_same_logs_of_different_items(
+async def test_find_clusters_groups_same_logs_of_different_items(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
     """The same big and small logs in different Test Items give one cluster with all these Test Items."""
@@ -656,7 +656,7 @@ def test_find_clusters_groups_same_logs_of_different_items(
     respond_to_every_query(mocked_opensearch_client, NO_HITS)
     mock_bulk.return_value = (1, [])
 
-    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+    result = reply_model(await cluster_service.find_clusters(launch_info), ClusterResult)
 
     assert len(result.clusters) == 2, "same logs should give exactly 1 cluster for big and 1 for merged small logs"
     clusters = sorted(result.clusters, key=lambda cluster: cluster.logIds)
@@ -667,7 +667,7 @@ def test_find_clusters_groups_same_logs_of_different_items(
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_searches_single_and_merged_logs_in_one_request(
+async def test_find_clusters_searches_single_and_merged_logs_in_one_request(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
     """Single and merged logs are searched in one multi search, every found log is read as its own type."""
@@ -708,7 +708,7 @@ def test_find_clusters_searches_single_and_merged_logs_in_one_request(
     mocked_opensearch_client.msearch.side_effect = respond
     mock_bulk.return_value = (1, [])
 
-    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+    result = reply_model(await cluster_service.find_clusters(launch_info), ClusterResult)
 
     mocked_opensearch_client.msearch.assert_called_once()
     paths = [get_nested_query(query)["path"] for query in get_msearch_queries(mocked_opensearch_client)]
@@ -719,7 +719,7 @@ def test_find_clusters_searches_single_and_merged_logs_in_one_request(
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_reuses_cluster_of_similar_merged_logs(
+async def test_find_clusters_reuses_cluster_of_similar_merged_logs(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
     """A merged entry found among merged entries of previous launches gives its cluster ID and message."""
@@ -766,7 +766,7 @@ def test_find_clusters_reuses_cluster_of_similar_merged_logs(
     respond_to_every_query(mocked_opensearch_client, found_merged_logs)
     mock_bulk.return_value = (1, [])
 
-    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+    result = reply_model(await cluster_service.find_clusters(launch_info), ClusterResult)
 
     assert len(result.clusters) == 1
     cluster = result.clusters[0]
@@ -805,7 +805,7 @@ BIG_LOG_WITH_NUMBERS = (
     ],
 )
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_respects_clean_numbers_in_cluster_message(
+async def test_find_clusters_respects_clean_numbers_in_cluster_message(
     mock_bulk,
     cluster_service: ClusterService,
     mocked_opensearch_client: mock.Mock,
@@ -819,7 +819,7 @@ def test_find_clusters_respects_clean_numbers_in_cluster_message(
     respond_to_every_query(mocked_opensearch_client, NO_HITS)
     mock_bulk.return_value = (1, [])
 
-    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+    result = reply_model(await cluster_service.find_clusters(launch_info), ClusterResult)
 
     assert len(result.clusters) == 1
     assert result.clusters[0].clusterMessage == expected_message
@@ -832,7 +832,7 @@ def test_find_clusters_respects_clean_numbers_in_cluster_message(
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_keeps_numbers_in_merged_logs_cluster_message(
+async def test_find_clusters_keeps_numbers_in_merged_logs_cluster_message(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock
 ) -> None:
     """EPMRPP-122273: numbers of merged small logs are left in the cluster message if `cleanNumbers` is not set."""
@@ -844,7 +844,7 @@ def test_find_clusters_keeps_numbers_in_merged_logs_cluster_message(
     respond_to_every_query(mocked_opensearch_client, NO_HITS)
     mock_bulk.return_value = (1, [])
 
-    result = reply_model(cluster_service.find_clusters(launch_info), ClusterResult)
+    result = reply_model(await cluster_service.find_clusters(launch_info), ClusterResult)
 
     expected_message = "Order 42 was not found\nExpected 3 items but was 5"
     assert len(result.clusters) == 1
@@ -901,7 +901,7 @@ def build_found_log_response(cluster_id: str, message: str) -> dict[str, Any]:
 
 
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_matches_responses_to_groups_across_batches(
+async def test_find_clusters_matches_responses_to_groups_across_batches(
     mock_bulk, mocked_opensearch_client: mock.Mock
 ) -> None:
     """Group queries are split into batches, and every group gets the response to its own query."""
@@ -927,7 +927,7 @@ def test_find_clusters_matches_responses_to_groups_across_batches(
     mocked_opensearch_client.msearch.side_effect = respond
     mock_bulk.return_value = (1, [])
 
-    result = service.find_clusters(launch_info)
+    result = await service.find_clusters(launch_info)
 
     assert mocked_opensearch_client.msearch.call_count == 2, "each of 2 group queries should be in its own batch"
     assert [len(msearch_call[1]["body"]) for msearch_call in mocked_opensearch_client.msearch.call_args_list] == [
@@ -957,7 +957,7 @@ PYTEST_FAILURE_TEMPLATE = (
 
 @pytest.mark.parametrize("clean_numbers", [True, False])
 @mock.patch("opensearchpy.helpers.bulk")
-def test_find_clusters_groups_logs_which_differ_only_in_hex_addresses(
+async def test_find_clusters_groups_logs_which_differ_only_in_hex_addresses(
     mock_bulk, cluster_service: ClusterService, mocked_opensearch_client: mock.Mock, clean_numbers: bool
 ) -> None:
     """HEX addresses differ from run to run, so logs which differ only in them should join one cluster."""
@@ -974,7 +974,7 @@ def test_find_clusters_groups_logs_which_differ_only_in_hex_addresses(
     respond_to_every_query(mocked_opensearch_client, NO_HITS)
     mock_bulk.return_value = (2, [])
 
-    result = cluster_service.find_clusters(launch_info)
+    result = await cluster_service.find_clusters(launch_info)
 
     assert len(result) == 1
     payload = json.loads(result[0].payload)

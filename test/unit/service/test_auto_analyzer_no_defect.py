@@ -181,40 +181,40 @@ ACCEPTED = ([1], [[0.1, 0.9]])
 REJECTED = ([0], [[0.9, 0.1]])
 
 
-def test_analysis_chooses_no_defect_candidate():
+async def test_analysis_chooses_no_defect_candidate():
     hits = [
         build_found_hit(2, "pb001", "2026-10-01 10:00:00"),
         build_found_hit(3, "nd001", "2026-10-02 10:00:00"),
     ]
     service, boosting_model = build_service(hits, [ACCEPTED])
 
-    replies = service.analyze_logs([build_launch(1)])
+    replies = await service.analyze_logs([build_launch(1)])
 
     boosting_model.predict.assert_called_once()
     assert get_published_results(replies) == [{"testItem": 1, "issueType": "nd001", "relevantItem": 3}]
 
 
-def test_analysis_falls_back_to_regular_candidates_if_no_defect_is_rejected():
+async def test_analysis_falls_back_to_regular_candidates_if_no_defect_is_rejected():
     hits = [
         build_found_hit(2, "pb001", "2026-10-01 10:00:00"),
         build_found_hit(3, "nd001", "2026-10-02 10:00:00"),
     ]
     service, boosting_model = build_service(hits, [REJECTED, ACCEPTED])
 
-    replies = service.analyze_logs([build_launch(1)])
+    replies = await service.analyze_logs([build_launch(1)])
 
     assert boosting_model.predict.call_count == 2
     assert get_published_results(replies) == [{"testItem": 1, "issueType": "pb001", "relevantItem": 2}]
 
 
-def test_analysis_without_no_defect_candidate():
+async def test_analysis_without_no_defect_candidate():
     hits = [
         build_found_hit(2, "nd001", "2026-10-01 10:00:00"),
         build_found_hit(3, "pb001", "2026-10-02 10:00:00"),
     ]
     service, boosting_model = build_service(hits, [ACCEPTED])
 
-    replies = service.analyze_logs([build_launch(1)])
+    replies = await service.analyze_logs([build_launch(1)])
 
     boosting_model.predict.assert_called_once()
     assert len(boosting_model.predict.call_args.args[0]) == 1

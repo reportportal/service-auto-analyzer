@@ -69,7 +69,7 @@ class CleanIndexService:
             model_chooser, app_config=self.app_config, search_cfg=self.search_cfg, db_access=self.db_access
         )
 
-    def delete_logs(self, clean_index: DeleteLogsRequest) -> list[Reply]:
+    async def delete_logs(self, clean_index: DeleteLogsRequest) -> list[Reply]:
         LOGGER.info("Started cleaning index")
         t_start = monotonic()
         log_ids = [str(log_id) for log_id in clean_index.ids]
@@ -77,7 +77,7 @@ class CleanIndexService:
         LOGGER.info("Finished cleaning index %.2f s", monotonic() - t_start)
         return [Reply(str(deleted_logs_cnt))]
 
-    def delete_test_items(self, remove_items_info: DeleteTestItemsRequest) -> list[Reply]:
+    async def delete_test_items(self, remove_items_info: DeleteTestItemsRequest) -> list[Reply]:
         LOGGER.info("Started removing test items")
         t_start = monotonic()
         test_item_ids = [str(test_item_id) for test_item_id in remove_items_info.itemsToDelete]
@@ -85,7 +85,7 @@ class CleanIndexService:
         LOGGER.info("Finished removing test items %.2f s", monotonic() - t_start)
         return [Reply(str(deleted_logs_cnt))]
 
-    def delete_launches(self, launch_remove_info: DeleteLaunchesRequest) -> list[Reply]:
+    async def delete_launches(self, launch_remove_info: DeleteLaunchesRequest) -> list[Reply]:
         LOGGER.info("Started removing launches")
         t_start = monotonic()
         launch_ids = [str(launch_id) for launch_id in launch_remove_info.launch_ids]
@@ -93,7 +93,7 @@ class CleanIndexService:
         LOGGER.info("Finished removing launches %.2f s", monotonic() - t_start)
         return [Reply(str(deleted_logs_cnt))]
 
-    def remove_by_launch_start_time(self, remove_by_launch_start_time_info: RemoveByDatesRequest) -> list[Reply]:
+    async def remove_by_launch_start_time(self, remove_by_launch_start_time_info: RemoveByDatesRequest) -> list[Reply]:
         project: int | str = remove_by_launch_start_time_info.project
         start_date: str = remove_by_launch_start_time_info.interval_start_date
         end_date: str = remove_by_launch_start_time_info.interval_end_date
@@ -103,7 +103,7 @@ class CleanIndexService:
         LOGGER.info("Finished removing logs by launch start time %.2f s", monotonic() - t_start)
         return [Reply(str(deleted_logs_cnt))]
 
-    def remove_by_log_time(self, remove_by_log_time_info: RemoveByDatesRequest) -> list[Reply]:
+    async def remove_by_log_time(self, remove_by_log_time_info: RemoveByDatesRequest) -> list[Reply]:
         project: int | str = remove_by_log_time_info.project
         start_date: str = remove_by_log_time_info.interval_start_date
         end_date: str = remove_by_log_time_info.interval_end_date
@@ -113,7 +113,7 @@ class CleanIndexService:
         LOGGER.info("Finished removing logs by log time range %.2f s", monotonic() - t_start)
         return [Reply(str(deleted_logs_cnt))]
 
-    def delete_index(self, project_id: int | str) -> list[Reply]:
+    async def delete_index(self, project_id: int | str) -> list[Reply]:
         LOGGER.info("Started deleting index")
         t_start = monotonic()
         is_index_deleted = self.db_access.delete_index(project_id)

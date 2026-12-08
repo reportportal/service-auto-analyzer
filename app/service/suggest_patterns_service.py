@@ -73,7 +73,7 @@ class SuggestPatternsService:
                 )
         return suggested_patterns_without_labels
 
-    def suggest_patterns(self, project_id: int) -> list[Reply]:
+    async def suggest_patterns(self, project_id: int) -> list[Reply]:
         """Suggest patterns of the exceptions of a project.
 
         :param project_id: ID of the project

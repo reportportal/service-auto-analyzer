@@ -453,7 +453,7 @@ class ClusterService:
                 additional_clusters[global_group_idx] = new_cluster
         return additional_clusters
 
-    def find_clusters(self, launch_info: LaunchInfoForClustering) -> list[Reply]:
+    async def find_clusters(self, launch_info: LaunchInfoForClustering) -> list[Reply]:
         """Find clusters of similar logs in a launch.
 
         :param launch_info: The launch to clusterize

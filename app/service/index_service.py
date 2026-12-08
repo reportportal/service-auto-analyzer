@@ -75,7 +75,7 @@ class IndexService:
         self.app_config = app_config
         self.db_access = db_access or create_db_access(self.app_config)
 
-    def index_logs(self, launches: list[Launch]) -> Optional[list[Reply]]:
+    async def index_logs(self, launches: list[Launch]) -> Optional[list[Reply]]:
         """Index launches grouped by project using Test Item-centric documents.
 
         :param launches: Launches to index
@@ -150,7 +150,7 @@ class IndexService:
                 }
         return normalized
 
-    def defect_update(self, defect_update_info: DefectUpdate) -> list[Reply]:
+    async def defect_update(self, defect_update_info: DefectUpdate) -> list[Reply]:
         """Update defect types and issue history for provided test items.
 
         Updates are sent for all requested Test Items without checking first which of them are indexed: a script update

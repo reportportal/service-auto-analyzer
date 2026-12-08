@@ -116,7 +116,7 @@ class AutoAnalyzerService:
             module_version=[self.app_config.appVersion],
         )
 
-    def analyze_logs(self, launches: list[Launch]) -> list[Reply]:
+    async def analyze_logs(self, launches: list[Launch]) -> list[Reply]:
         """Analyze Test Items of the launches.
 
         :param launches: Launches with request Test Items

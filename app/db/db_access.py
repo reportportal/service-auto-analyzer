@@ -54,6 +54,9 @@ ClusterHit = Hit[TestItemIndexData, Union[LogData, MergedLogData]]
 class DbAccess(metaclass=ABCMeta):
     """Data access interface: stores Test Items of projects and finds them by domain criteria."""
 
+    async def aclose(self) -> None:
+        """Release the connections of the data access, it may not be used afterwards."""
+
     # Writes
 
     @abstractmethod

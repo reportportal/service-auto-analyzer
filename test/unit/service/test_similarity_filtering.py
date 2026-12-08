@@ -173,18 +173,18 @@ def build_test_item_info(analyzer_config: AnalyzerConf) -> TestItemInfo:
 
 
 @pytest.mark.parametrize("number_of_log_lines", [-1, 2])
-def test_suggestions_are_not_made_by_not_similar_found_items(number_of_log_lines: int):
+async def test_suggestions_are_not_made_by_not_similar_found_items(number_of_log_lines: int):
     analyzer_config = AnalyzerConf(numberOfLogLines=number_of_log_lines, analyzerMode="LAUNCH_NAME")
     hits = [build_found_hit(2, [UNRELATED_MESSAGE], analyzer_config, {0: 0})]
     service, boosting_model = build_suggest_service(hits)
 
-    results = reply_models(service.suggest_items(build_test_item_info(analyzer_config)), SuggestAnalysisResult)
+    results = reply_models(await service.suggest_items(build_test_item_info(analyzer_config)), SuggestAnalysisResult)
 
     assert results == []
     boosting_model.predict.assert_not_called()
 
 
-def test_suggestions_are_made_by_similar_found_items():
+async def test_suggestions_are_made_by_similar_found_items():
     analyzer_config = AnalyzerConf(numberOfLogLines=2, analyzerMode="LAUNCH_NAME")
     hits = [
         build_found_hit(2, [UNRELATED_MESSAGE], analyzer_config, {0: 0}),
@@ -192,7 +192,7 @@ def test_suggestions_are_made_by_similar_found_items():
     ]
     service, boosting_model = build_suggest_service(hits)
 
-    results = reply_models(service.suggest_items(build_test_item_info(analyzer_config)), SuggestAnalysisResult)
+    results = reply_models(await service.suggest_items(build_test_item_info(analyzer_config)), SuggestAnalysisResult)
 
     boosting_model.predict.assert_called_once()
     assert len(boosting_model.predict.call_args.args[0]) == 1

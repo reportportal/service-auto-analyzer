@@ -85,7 +85,7 @@ def test_services_share_one_db_access(processor: ServiceProcessor) -> None:
             assert training.db_access is processor.db_access
 
 
-def test_index_deleted_by_clean_service_is_recreated_by_index_service(
+async def test_index_deleted_by_clean_service_is_recreated_by_index_service(
     processor: ServiceProcessor, opensearch_mock: mock.Mock
 ) -> None:
     item = TestItemIndexData(
@@ -94,7 +94,7 @@ def test_index_deleted_by_clean_service_is_recreated_by_index_service(
     assert processor.index_service.db_access.index_test_items(PROJECT_ID, [item]).errors is False
     opensearch_mock.indices.create.assert_not_called()
 
-    processor.clean_index_service.delete_index(PROJECT_ID)
+    await processor.clean_index_service.delete_index(PROJECT_ID)
     opensearch_mock.indices.get.side_effect = Exception("missing index")
 
     assert processor.index_service.db_access.index_test_items(PROJECT_ID, [item]).errors is False
@@ -117,12 +117,12 @@ def test_processor() -> ServiceProcessor:
         ("update_suggest_info", {"project": 1}, [Reply("1")]),
     ],
 )
-def test_route_replies(test_processor: ServiceProcessor, routing_key: str, body: Any, expected: Any) -> None:
-    assert test_processor.process(routing_key, body) == expected
+async def test_route_replies(test_processor: ServiceProcessor, routing_key: str, body: Any, expected: Any) -> None:
+    assert await test_processor.process(routing_key, body) == expected
 
 
-def test_replies_of_the_handler_are_returned_as_is(test_processor: ServiceProcessor) -> None:
+async def test_replies_of_the_handler_are_returned_as_is(test_processor: ServiceProcessor) -> None:
     replies = [Reply("[]", ReplyType.ASYNC_REPLY), Reply("{}", ReplyType.QUEUE_SEND, "train_models")]
-    test_processor._routing_config["noop_echo"]["handler"] = lambda _: replies
+    test_processor._routing_config["noop_echo"]["handler"] = mock.AsyncMock(return_value=replies)
 
-    assert test_processor.process("noop_echo", "A:1") is replies
+    assert await test_processor.process("noop_echo", "A:1") is replies

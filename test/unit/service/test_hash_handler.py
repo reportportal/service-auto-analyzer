@@ -224,11 +224,11 @@ def test_chain_starts_with_same_test_hash_match_when_enabled() -> None:
     assert isinstance(service.chain._next, BoostingHandler)
 
 
-def test_hash_matched_items_are_not_searched_by_boosting() -> None:
+async def test_hash_matched_items_are_not_searched_by_boosting() -> None:
     db_access = build_db_access([[build_hit(7, "pb001")], []])
     service = build_service(True, db_access)
 
-    replies = service.analyze_logs([build_launch([1, 2])])
+    replies = await service.analyze_logs([build_launch([1, 2])])
 
     assert get_looked_up_ids(db_access) == [[1, 2]]
     assert get_analyzed_ids(db_access) == [[2]]
@@ -358,14 +358,14 @@ def test_chain_with_only_any_test_hash_match_enabled() -> None:
     assert isinstance(service.chain._next, BoostingHandler)
 
 
-def test_each_link_gets_only_the_items_previous_links_did_not_analyze() -> None:
+async def test_each_link_gets_only_the_items_previous_links_did_not_analyze() -> None:
     db_access = build_db_access(
         [[build_hit(7, "pb001")], [], []],
         [[build_hit(8, "ab001", test_case_hash=OTHER_TEST)], []],
     )
     service = build_service_with_flags(True, True, db_access)
 
-    replies = service.analyze_logs([build_launch([1, 2, 3])])
+    replies = await service.analyze_logs([build_launch([1, 2, 3])])
 
     assert get_looked_up_ids(db_access) == [[1, 2, 3], [2, 3]]
     assert [call.kwargs["same_test_case"] for call in db_access.find_items_by_error_hash.call_args_list] == [

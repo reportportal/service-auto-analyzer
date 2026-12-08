@@ -68,7 +68,7 @@ class SearchService:
         self.search_cfg = search_cfg
         self.db_access = db_access or create_db_access(self.app_config, self.search_cfg)
 
-    def search_logs(self, search_req: SearchLogs) -> list[Reply]:
+    async def search_logs(self, search_req: SearchLogs) -> list[Reply]:
         """Search for logs similar to the given logs.
 
         :param search_req: The search request

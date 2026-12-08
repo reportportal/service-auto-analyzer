@@ -214,7 +214,7 @@ class SuggestService:
                 return None, test_item_id_for_suggest
             return prepared_items[0], test_item_id_for_suggest
 
-    def suggest_items(self, test_item_info: TestItemInfo) -> list[Reply]:
+    async def suggest_items(self, test_item_info: TestItemInfo) -> list[Reply]:
         """Suggest issue types for a test item based on similar historical items.
 
         :param test_item_info: The test item to suggest issue types for

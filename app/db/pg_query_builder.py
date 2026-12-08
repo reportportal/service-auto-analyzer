@@ -125,6 +125,25 @@ def get_idf(doc_count: int, total: int) -> float:
     return math.log((max(total, doc_count) + 1) / (doc_count + 1)) + 1.0
 
 
+BM25_K1 = 1.2
+"""Term frequency saturation of the BM25 similarity of OpenSearch."""
+
+BM25_B = 0.75
+"""Length normalization of the BM25 similarity of OpenSearch."""
+
+
+def get_bm25_term_weight(doc_count: int, total: int) -> float:
+    """Get the BM25 weight of a `term` query on a keyword or boolean field, as OpenSearch scores it: the inverse
+    document frequency times the term frequency part of a single value field, `1 / (1 + k1)`.
+
+    :param doc_count: Number of documents with the value
+    :param total: Number of documents with the field
+    :return: The weight, the boost of the clause is multiplied by it
+    """
+    idf = math.log(1 + (max(total, doc_count) - doc_count + 0.5) / (doc_count + 0.5))
+    return idf / (1 + BM25_K1)
+
+
 def select_query_terms(
     lexemes: Sequence[LexemeStat], max_query_terms: int, doc_counts: Mapping[str, int], total: int
 ) -> list[str]:
@@ -209,21 +228,29 @@ class TermQuery:
     required: int
     rarest_terms: tuple[str, ...] = ()
     """The terms from the rarest, the index lookup starts with the rarest ones."""
+    weights: tuple[float, ...] = ()
+    """Inverse document frequencies of the terms, in the order of the terms; empty if the terms are not weighed."""
 
     @classmethod
     def create(
-        cls, terms: Sequence[str], min_should_match: str, doc_counts: Optional[Mapping[str, int]] = None
+        cls,
+        terms: Sequence[str],
+        min_should_match: str,
+        doc_counts: Optional[Mapping[str, int]] = None,
+        total: Optional[int] = None,
     ) -> "TermQuery":
         """Create a query by its terms and OpenSearch `minimum_should_match` specification.
 
         :param terms: Distinct query terms
         :param min_should_match: Minimum should match specification
         :param doc_counts: Terms mapped to the numbers of stored contents with them, to look up the rarest terms first
+        :param total: Number of stored contents with the field, to weigh the terms by their rarity
         :return: The query
         """
         counts = doc_counts or {}
         rarest = sorted(terms, key=lambda term: counts.get(term, 0))
-        return cls(tuple(terms), calculate_min_should_match(min_should_match, len(terms)), tuple(rarest))
+        weights = tuple(get_idf(counts.get(term, 0), total) for term in terms) if total else ()
+        return cls(tuple(terms), calculate_min_should_match(min_should_match, len(terms)), tuple(rarest), weights)
 
     @property
     def can_match(self) -> bool:

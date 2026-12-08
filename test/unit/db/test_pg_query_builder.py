@@ -32,6 +32,7 @@ from app.db.pg_query_builder import (
     build_term_stats_change,
     build_time_decay,
     calculate_min_should_match,
+    get_bm25_term_weight,
     get_idf,
     parse_term_clauses,
     quote_lexeme,
@@ -84,6 +85,24 @@ def test_get_idf():
     assert get_idf(1, 100) == pytest.approx(math.log(101 / 2) + 1)
     assert get_idf(100, 100) == pytest.approx(1.0)
     assert get_idf(5, 0) == pytest.approx(1.0)
+
+
+def test_get_bm25_term_weight_is_the_opensearch_term_score_without_the_boost():
+    # OpenSearch explanation of a `term` query on `is_auto_analyzed`: idf 0.84722596 * tf 0.45454544 with these counts
+    assert get_bm25_term_weight(217540, 507557) == pytest.approx(0.84722596 * 0.45454544)
+    # A rare value weighs more than a common one
+    assert get_bm25_term_weight(1, 100) > get_bm25_term_weight(90, 100)
+    assert get_bm25_term_weight(0, 0) == pytest.approx(math.log(2) / 2.2)
+
+
+def test_term_query_weighs_terms_by_rarity_only_with_the_total():
+    doc_counts = {"rare": 1, "common": 50}
+
+    assert TermQuery.create(["rare", "common"], "1", doc_counts, 100).weights == (
+        pytest.approx(get_idf(1, 100)),
+        pytest.approx(get_idf(50, 100)),
+    )
+    assert TermQuery.create(["rare", "common"], "1", doc_counts).weights == ()
 
 
 def test_select_query_terms_ranks_by_tf_idf_then_earlier_terms():

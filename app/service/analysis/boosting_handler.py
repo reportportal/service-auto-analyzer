@@ -14,8 +14,11 @@
 
 """Auto-analysis handler which searches for similar Test Items and chooses one by the Gradient Boosting model."""
 
+import asyncio
+from collections import deque
+from contextlib import aclosing
 from time import monotonic
-from typing import Any, Optional
+from typing import Any, AsyncGenerator, Optional
 
 from app.commons import logging
 from app.commons.model.db import Hit
@@ -39,6 +42,10 @@ from app.utils import utils
 LOGGER = logging.getLogger("analyzerApp.boostingHandler")
 
 SearchResults = tuple[TestItemIndexData, list[Hit[TestItemIndexData]]]
+
+SEARCHES_AHEAD = 1
+"""Batches searched ahead of the one being processed, each holds its found Test Items until it is processed. More than
+one batch ahead did not make analysis faster, neither with OpenSearch nor with PostgreSQL."""
 
 
 def choose_fields_to_filter_strict(number_of_log_lines: int, min_similarity: float) -> list[str]:
@@ -179,6 +186,53 @@ class BoostingHandler(AnalysisHandler):
             )
         return similar_hits
 
+    async def _search_batches(
+        self, launch: Launch, request_items: list[TestItemIndexData], batch_size: int
+    ) -> AsyncGenerator[tuple[list[SearchResults], float], None]:
+        """Search for Test Items similar to the request ones, batch by batch, `SEARCHES_AHEAD` batches ahead.
+
+        The searches of the next batches run while the caller processes a batch, if the caller lets the event loop
+        run, e.g. by processing it in a thread. The found Test Items of at most `SEARCHES_AHEAD + 1` batches are held
+        at a time.
+
+        :param launch: Launch being analyzed
+        :param request_items: Prepared request Test Items
+        :param batch_size: Request Test Items searched at once
+        :return: Async iterator of request Test Items with the Test Items found for them, a list per batch aligned
+                 with `request_items`, and the time of the batch search in seconds
+        """
+
+        async def search(offset: int) -> tuple[list[SearchResults], float]:
+            start = monotonic()
+            batch = request_items[offset : offset + batch_size]
+            results: list[SearchResults] = [(request_item, []) for request_item in batch]
+            async for position, hits in self.db_access.iter_analysis_candidates(launch, batch, batch_size):
+                results[position] = (batch[position], hits)
+            return results, monotonic() - start
+
+        offsets = list(range(0, len(request_items), max(batch_size, 1)))
+        pending: deque[asyncio.Task[tuple[list[SearchResults], float]]] = deque()
+        next_offset = 0
+        try:
+            while next_offset < len(offsets) or pending:
+                while next_offset < len(offsets) and len(pending) < SEARCHES_AHEAD + 1:
+                    pending.append(asyncio.create_task(search(offsets[next_offset])))
+                    next_offset += 1
+                found = await pending.popleft()
+                yield found
+        finally:
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    def _filter_batch(
+        self, launch: Launch, similarity_filter: SimilarityFilter, batch: list[SearchResults]
+    ) -> list[SearchResults]:
+        return [
+            (request_item, self._filter_by_similarity(launch, similarity_filter, request_item, hits))
+            for request_item, hits in batch
+        ]
+
     async def _query_candidates_for_launch(
         self,
         launch: Launch,
@@ -203,14 +257,10 @@ class BoostingHandler(AnalysisHandler):
         if max_batch_size is None:
             max_batch_size = self.search_cfg.AnalysisQueryBatchSize
         similarity_filter = self._create_similarity_filter(launch.analyzerConfig)
-        results: list[SearchResults] = [(request_item, []) for request_item in request_items]
-        # Every group is filtered as it arrives, so only one batch of unfiltered responses is held at a time
-        async for item_index, hits in self.db_access.iter_analysis_candidates(launch, request_items, max_batch_size):
-            request_item = request_items[item_index]
-            results[item_index] = (
-                request_item,
-                self._filter_by_similarity(launch, similarity_filter, request_item, hits),
-            )
+        results: list[SearchResults] = []
+        async with aclosing(self._search_batches(launch, request_items, max_batch_size)) as batches:
+            async for batch, _ in batches:
+                results.extend(self._filter_batch(launch, similarity_filter, batch))
         return results
 
     @staticmethod
@@ -263,39 +313,33 @@ class BoostingHandler(AnalysisHandler):
                 return best
         return None
 
-    async def _analyze(
-        self, context: AnalysisContext, items: list[TestItemIndexData]
+    def _analyze_batch(
+        self,
+        context: AnalysisContext,
+        predictor: AutoAnalysisPredictor,
+        similarity_filter: SimilarityFilter,
+        batch: list[SearchResults],
+        search_time: float,
     ) -> tuple[list[HandlerResult], list[TestItemIndexData]]:
+        """Filter the found Test Items of a batch and predict the best ones: CPU work, which runs in a thread.
+
+        :param context: Launch analysis context
+        :param predictor: Predictor of the launch
+        :param similarity_filter: Filter configured for the launch
+        :param batch: Request Test Items of the batch with the Test Items found for them
+        :param search_time: Time of the batch search in seconds
+        :return: Results for the request Test Items with a positive prediction, and the rest of them
+        """
         launch = context.launch
         stats = context.stats
-        t_start = monotonic()
-        results_per_test_item = await self._query_candidates_for_launch(launch, items)
-        mean_processing_time = (monotonic() - t_start) / max(len(items), 1)
-        candidates = self._to_candidates(launch, results_per_test_item, mean_processing_time)
-        LOGGER.info("Collected %d candidates for analysis", len(candidates))
-        LOGGER.info("Os queries finished %.2f s.", monotonic() - t_start)
-
-        boosting_config = self._get_config_for_boosting(launch.analyzerConfig)
-        predictor = await AutoAnalysisPredictor.create(
-            model_chooser=self.model_chooser,
-            project_id=launch.project,
-            boosting_config=boosting_config,
-            custom_model_prob=self.search_cfg.ProbabilityForCustomModelAutoAnalysis,
-            hash_source=launch.launchId,
-        )
-
+        filtered = self._filter_batch(launch, similarity_filter, batch)
+        candidates = self._to_candidates(launch, filtered, search_time / max(len(batch), 1))
         results: list[HandlerResult] = []
         remaining: list[TestItemIndexData] = []
-        for item, candidate in zip(items, candidates):
+        for (item, _), candidate in zip(batch, candidates):
             try:
                 t_start_item = monotonic()
                 stats.processed_time += candidate.timeProcessed
-                if launch.project not in context.chosen_namespaces:
-                    context.chosen_namespaces[launch.project] = await self.namespace_finder.get_chosen_namespaces(
-                        launch.project
-                    )
-                boosting_config["chosen_namespaces"] = context.chosen_namespaces[launch.project]
-
                 best = self._predict_best(context, predictor, candidate)
                 stats.processed_time += monotonic() - t_start_item
                 if best is None:
@@ -309,4 +353,45 @@ class BoostingHandler(AnalysisHandler):
             except Exception as exc:
                 LOGGER.exception(f"Unable to process candidate for analysis {candidate.testItemId}", exc_info=exc)
                 stats.errors.append(utils.extract_exception(exc))
+        return results, remaining
+
+    async def _analyze(
+        self, context: AnalysisContext, items: list[TestItemIndexData]
+    ) -> tuple[list[HandlerResult], list[TestItemIndexData]]:
+        launch = context.launch
+        stats = context.stats
+        t_start = monotonic()
+        boosting_config = self._get_config_for_boosting(launch.analyzerConfig)
+        try:
+            if launch.project not in context.chosen_namespaces:
+                context.chosen_namespaces[launch.project] = await self.namespace_finder.get_chosen_namespaces(
+                    launch.project
+                )
+        except Exception as exc:
+            LOGGER.exception(f"Unable to get chosen namespaces of project {launch.project}", exc_info=exc)
+            stats.errors.extend(utils.extract_exception(exc) for _ in items)
+            return [], []
+        boosting_config["chosen_namespaces"] = context.chosen_namespaces[launch.project]
+        predictor = await AutoAnalysisPredictor.create(
+            model_chooser=self.model_chooser,
+            project_id=launch.project,
+            boosting_config=boosting_config,
+            custom_model_prob=self.search_cfg.ProbabilityForCustomModelAutoAnalysis,
+            hash_source=launch.launchId,
+        )
+        similarity_filter = self._create_similarity_filter(launch.analyzerConfig)
+
+        results: list[HandlerResult] = []
+        remaining: list[TestItemIndexData] = []
+        # Found Test Items of a batch are filtered and predicted in a thread, while the event loop searches for the
+        # next batch: the database works while the analyzer computes
+        batches = self._search_batches(launch, items, self.search_cfg.AnalysisQueryBatchSize)
+        async with aclosing(batches):
+            async for batch, search_time in batches:
+                batch_results, batch_remaining = await asyncio.to_thread(
+                    self._analyze_batch, context, predictor, similarity_filter, batch, search_time
+                )
+                results.extend(batch_results)
+                remaining.extend(batch_remaining)
+        LOGGER.info("Analyzed %d Test Items, %d results, %.2f s.", len(items), len(results), monotonic() - t_start)
         return results, remaining

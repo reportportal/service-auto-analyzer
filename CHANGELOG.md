@@ -23,6 +23,7 @@
 - Log fields which are read, but never searched, are not indexed in new indices: they are only stored, which makes indices smaller and indexing faster, by @HardNorth
 - Database and object storage access is asynchronous: every worker process runs one event loop for its whole life and still processes one request at a time; OpenSearch is accessed with `AsyncOpenSearch`, PostgreSQL with `asyncpg` driver, OpenDAL datastore types with its async operator, by @HardNorth
 - `s3` datastore type uses `aiobotocore` client instead of `boto3`, by @HardNorth
+- Auto-analysis predicts a batch of request Test Items while the next batch is searched, which makes analysis ~10–20% faster, by @HardNorth
 - `ES_TURN_OFF_SSL_VERIFICATION` config parameter turns off SSL certificates verification of the `aiohttp` based OpenSearch client, instead of switching the connection class, by @HardNorth
 ### Deprecated
 - `minio` datastore type, use `s3` instead: `minio` is the `s3` type with the defaults of the MinIO container, by @HardNorth

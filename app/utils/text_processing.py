@@ -170,6 +170,11 @@ def is_starting_message_pattern(text):
     return False
 
 
+FOUND_EXCEPTION_PATTERNS = [
+    re.compile(rf"\S{{3}}{key_word}(?:\s|$)") for key_word in ["error", "exception", "failure"]
+]
+
+
 def get_found_exceptions(text: Optional[str], to_lower: bool = False) -> list[str]:
     """Extract exception and errors from logs"""
     if not text:
@@ -177,8 +182,8 @@ def get_found_exceptions(text: Optional[str], to_lower: bool = False) -> list[st
     unique_exceptions = set()
     found_exceptions = []
     for word in split_words(text, to_lower=to_lower):
-        for key_word in ["error", "exception", "failure"]:
-            if re.search(r"\S{3,}%s(\s|$)" % key_word, word.lower()) is not None:
+        for pattern in FOUND_EXCEPTION_PATTERNS:
+            if pattern.search(word.lower()) is not None:
                 if word not in unique_exceptions:
                     found_exceptions.append(word)
                     unique_exceptions.add(word)
@@ -289,9 +294,9 @@ STATUS_CODES_PATTERNS = [
         r"\bcode[^\w.]+({0})\D*({0})?|\bcode[^\w.]+({0})?$".format(HTTP_CODE),
         flags=re.IGNORECASE,
     ),
-    re.compile(r"\w+_code[^\w.]+({0})\D*({0})?|\w+_code[^\w.]+({0})?$".format(HTTP_CODE), flags=re.IGNORECASE),
+    re.compile(r"\w_code[^\w.]+({0})\D*({0})?|\w_code[^\w.]+({0})?$".format(HTTP_CODE), flags=re.IGNORECASE),
     re.compile(r"\bstatus[^\w.]+({0})\D*({0})?|\bstatus[^\w.]+({0})?$".format(HTTP_CODE), flags=re.IGNORECASE),
-    re.compile(r"\w+_status[^\w.]+({0})\D*({0})?|\w+_status[^\w.]+({0})?$".format(HTTP_CODE), flags=re.IGNORECASE),
+    re.compile(r"\w_status[^\w.]+({0})\D*({0})?|\w_status[^\w.]+({0})?$".format(HTTP_CODE), flags=re.IGNORECASE),
     re.compile(
         r"\bcode\W+expected[:.\s-]+[\"'`]?({0})\D*({0})?|\bcode\W+expected[:.\s-]+[\"'`]?({0})[\"'`]?$".format(
             HTTP_CODE
@@ -654,7 +659,7 @@ INNER_CLASS_EXTERNAL_PATTERN = re.compile(r"\b((?:[a-zA-Z0-9_-]+/|\\)+)([a-zA-Z0
 INNER_CLASS_INTERNAL_PATTERN = re.compile(r"(?<=[.$])([a-zA-Z0-9_-]+)\$(?=[a-zA-Z0-9_-]+[.$(@])")
 GENERATED_LINE_PATTERN = re.compile(
     (
-        r"\s*(?:at\s*)?(?:[a-zA-Z0-9_-]+\.)+(?:[a-zA-Z0-9_-]+\$\$)+[0-9a-f]+\."
+        r"\s*(?:at\s*)?(?<![a-zA-Z0-9_-])(?:[a-zA-Z0-9_-]+\.)+(?:[a-zA-Z0-9_-]+\$\$)+[0-9a-f]+\."
         r"(?:[a-zA-Z0-9_-]+\$|\.)*[a-zA-Z0-9_-]+\(<generated>\).*"
     )
 )

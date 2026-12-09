@@ -472,3 +472,71 @@ def test_calculate_text_similarity_batch_matches_one_call_per_base_text():
     assert len(batch) == len(base_texts)
     for base_text, row in zip(base_texts, batch):
         assert row == text_processing.calculate_text_similarity(base_text, other_texts)
+
+
+LONG_TOKEN = "A" * 65537
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize(
+    "text, expected_codes",
+    [
+        ("response_code: 404", ["404"]),
+        ("http_status = 503, expected 200", ["503", "200"]),
+        ("error_code:", []),
+        ("error_code_name: 500", []),
+        ("error_codes: 500", []),
+        pytest.param(f"value={LONG_TOKEN}&error_code=500", ["500"], id="long-token-error-code-parameter"),
+        pytest.param(f"{LONG_TOKEN}_code: 404", ["404"], id="long-token-code-suffix"),
+        pytest.param(f"{LONG_TOKEN}_status: 502", ["502"], id="long-token-status-suffix"),
+        pytest.param(f"value={LONG_TOKEN}&page=START, response:", [], id="long-token-without-code"),
+    ],
+)
+def test_get_potential_status_codes_suffix_patterns(text, expected_codes):
+    assert text_processing.get_potential_status_codes(text) == expected_codes
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize(
+    "text, expected_exceptions",
+    [
+        ("java.lang.NullPointerException: null", ["java.lang.NullPointerException"]),
+        ("AssertionError and TestFailure", ["AssertionError", "TestFailure"]),
+        ("Error: failure, exception", []),
+        ("abcerror", ["abcerror"]),
+        ("abError", []),
+        ("errorCode", []),
+        pytest.param(f"value={LONG_TOKEN}", [], id="long-token-without-key-word"),
+        pytest.param(f"{LONG_TOKEN}Error", [f"{LONG_TOKEN}Error"], id="long-token-with-key-word"),
+    ],
+)
+def test_get_found_exceptions(text, expected_exceptions):
+    assert text_processing.get_found_exceptions(text) == expected_exceptions
+
+
+VERY_LONG_TOKEN = "A" * (4 * 65537)
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize(
+    "text, expected_text",
+    [
+        (
+            "at com.example.Service$$EnhancerBySpringCGLIB$$1a2b3c.call(<generated>)\nnext",
+            "\nnext",
+        ),
+        pytest.param(
+            f"value={VERY_LONG_TOKEN}\n\tat com.example.Service$$EnhancerBySpringCGLIB$$1a2b3c.call(<generated>)"
+            "\nnext",
+            f"value={VERY_LONG_TOKEN}\nnext",
+            id="generated-line-after-long-token",
+        ),
+        pytest.param(
+            f"value={VERY_LONG_TOKEN}&token=1",
+            f"value={VERY_LONG_TOKEN}&token=1",
+            id="long-token-without-generated-line",
+        ),
+    ],
+)
+def test_remove_generated_parts_long_token(text, expected_text):
+    assert text_processing.remove_generated_parts(text) == expected_text

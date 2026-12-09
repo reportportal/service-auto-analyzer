@@ -2,6 +2,36 @@
 
 ## [Unreleased]
 ### Added
+- Test Items are indexed with an `error_hash` field, a stateless identity of the failure built from exception messages, exceptions and status codes; the field is added to existing indices automatically, by @HardNorth
+- `ANALYZER_HASH_MATCH_SAME_TEST` config parameter to analyze a Test Item by the latest runs of the same test case failed with the same error before Gradient Boosting, disabled by default, by @HardNorth
+- `ANALYZER_HASH_MATCH_ANY_TEST` config parameter to analyze a Test Item by the latest Test Items of any test case failed with the same error, if they all agree, disabled by default, by @HardNorth
+- Requests of different projects are processed in parallel by a pool of worker processes, while requests of one project are still processed one at a time, in publish order, by @HardNorth
+- `ANALYZER_WORKERS`, `ANALYZER_TRAIN_WORKERS`, `ANALYZER_MAX_QUEUED_TASKS` and `ANALYZER_MAX_QUEUED_BYTES` config parameters, by @HardNorth
+- `ANALYZER_WORKERS=0` or `ANALYZER_TRAIN_WORKERS=0` stops consuming the queue, so two instances can split the `all` and `train` queues between them, by @HardNorth
+- `DATASTORE_PATH` config parameter for the `filesystem` datastore type, the same as in other ReportPortal services, by @HardNorth
+### Changed
+- Auto-analysis runs as a chain of handlers, each of which analyzes the Test Items it can and passes the rest on, by @HardNorth
+- AMQP message processing moved to an asyncio coordinator on `aio-pika`: a hung task restarts only the worker which runs it, by @HardNorth
+- `index`, `analyze` and `namespace_finder` requests with launches of several projects are split and processed per project, by @HardNorth
+- Health check endpoint moved to `aiohttp`, it reports workers, queued requests and memory budget, and checks OpenSearch in the background, by @HardNorth
+- The service handles `SIGTERM` and shuts down gracefully, by @HardNorth
+- Services return replies, which the coordinator publishes: workers don't connect to RabbitMQ, so they don't lose idle connections and don't re-declare exchanges, by @HardNorth
+- The analyzer doesn't declare the `analyzer-reply` exchange before publishing analysis results: ReportPortal owns it, and the declaration with other settings was rejected by the broker, by @HardNorth
+- Matched logs of a found Test Item, including the request and relevant logs of a suggestion, are chosen by a log match score calculated by the analyzer instead of the OpenSearch score: it favors long matching logs over equal short ones and tolerates reworded messages, by @HardNorth
+- `esScore` of a suggestion is the sum of log match scores of all pairs of request and found logs, multiplied by 100 and rounded down, instead of the OpenSearch score: the analyzer doesn't read search engine scores anymore, by @HardNorth
+- Log fields which are read, but never searched, are not indexed in new indices: they are only stored, which makes indices smaller and indexing faster, by @HardNorth
+### Deprecated
+- `FILESYSTEM_DEFAULT_PATH` config parameter, use `DATASTORE_PATH` instead: it's used only if `DATASTORE_PATH` is not set. A deployment which sets a shared `DATASTORE_PATH` together with `FILESYSTEM_DEFAULT_PATH` for the analyzer must set the analyzer's `DATASTORE_PATH` to the old `FILESYSTEM_DEFAULT_PATH` value, otherwise the analyzer doesn't see the data it saved before, by @HardNorth
+### Removed
+- `flask`, `flask-cors` and `Flask-WTF` dependencies, by @HardNorth
+- Unused `unique_id`, `logs.message_words_number`, `logs.found_exceptions_extended`, `logs.paths`, `logs.message_lines` and `logs.message_for_clustering` fields are not stored in indices anymore, by @HardNorth
+### Fixed
+- With `DISABLE_TRAIN=true` the `train` queue had no consumer and could grow forever, now its messages are discarded, by @HardNorth
+- `namespace_finder` requests with launches of several projects saved namespaces of all of them under the last project, by @HardNorth
+- Deprecated `ANALYZER_BINSTORE_TYPE` config parameter was ignored, now it's used if `DATASTORE_TYPE` is not set, by @HardNorth
+
+## [6.0.0]
+### Added
 - `ANALYZER_QUERY_TERMS_BUDGET` config parameter to limit the number of message terms in one Test Item query, by @HardNorth
 - OpenDAL datastore client with `s3-compatible`, `aws-s3`, `azure` and `gcs` datastore types, compatible with ReportPortal API service configuration, by @HardNorth
 - `DATASTORE_AZURE_*`, `DATASTORE_GCS_*` and `DATASTORE_OPENDAL_OPTIONS` config parameters for OpenDAL datastore types, by @HardNorth

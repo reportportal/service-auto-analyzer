@@ -12,12 +12,14 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-from time import time
-from typing import Any, Iterable, Optional
+from time import monotonic
+from typing import Optional
 
 from app.commons import logging
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig, SuggestPattern, SuggestPatternLabel
-from app.commons.os_client import OsClient
+from app.commons.model.processing import Reply
+from app.db.db_access import DbAccess
+from app.db.os_db_access import OsDbAccess
 from app.utils import text_processing
 from app.utils.utils import ALL_BASE_ISSUE_TYPES
 
@@ -27,35 +29,18 @@ LOGGER = logging.getLogger("analyzerApp.suggestPatternsService")
 class SuggestPatternsService:
     app_config: ApplicationConfig
     search_cfg: SearchConfig
-    os_client: OsClient
+    db_access: DbAccess
 
-    def __init__(self, app_config: ApplicationConfig, search_cfg: SearchConfig, os_client: Optional[OsClient] = None):
+    def __init__(self, app_config: ApplicationConfig, search_cfg: SearchConfig, db_access: Optional[DbAccess] = None):
         """Initialize SuggestPatternsService
 
         :param app_config: Application configuration object
         :param search_cfg: Search configuration object
-        :param os_client: Optional OsClient instance. If not provided, a new one will be created.
+        :param db_access: Optional data access. If not provided, an OpenSearch one will be created.
         """
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.os_client = os_client or OsClient(app_config=self.app_config)
-
-    def _build_query(self, labels: Iterable[str]) -> dict[str, Any]:
-        label_filters = [
-            {
-                "wildcard": {
-                    "issue_type": {"value": f"{label}*", "case_insensitive": True},
-                }
-            }
-            for label in labels
-        ]
-        query = {
-            "sort": {"start_time": "desc"},
-            "size": self.app_config.esChunkNumber,
-            "query": {"bool": {"filter": [{"bool": {"should": label_filters}}]}},
-            "_source": ["launch_id", "test_item_id", "logs", "issue_type"],
-        }
-        return query
+        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
 
     def _get_patterns_with_labels(
         self, exceptions_with_labels: dict[str, dict[str, int]]
@@ -88,17 +73,21 @@ class SuggestPatternsService:
                 )
         return suggested_patterns_without_labels
 
-    def suggest_patterns(self, project_id: int) -> SuggestPattern:
+    def suggest_patterns(self, project_id: int) -> list[Reply]:
+        """Suggest patterns of the exceptions of a project.
+
+        :param project_id: ID of the project
+        :return: The reply with the suggested patterns
+        """
         LOGGER.info(f"Started suggesting patterns for project '{project_id}'")
-        t_start = time()
+        t_start = monotonic()
         exceptions_with_labels: dict[str, dict[str, int]] = {}
         all_exceptions = {}
-        query = self._build_query(ALL_BASE_ISSUE_TYPES)
-        for hit in self.os_client.search(project_id, query):
-            issue_type = (hit.source.issue_type or "").strip()
+        for test_item in self.db_access.iter_items_by_issue_types(project_id, ALL_BASE_ISSUE_TYPES):
+            issue_type = (test_item.issue_type or "").strip()
             if not issue_type:
                 continue
-            for log in hit.source.logs or []:
+            for log in test_item.logs or []:
                 detected_message = log.detected_message
                 for exception in text_processing.get_found_exceptions(detected_message):
                     if exception.strip():
@@ -114,8 +103,9 @@ class SuggestPatternsService:
                             exceptions_with_labels[exception][issue_type] += 1
         suggested_patterns_with_labels = self._get_patterns_with_labels(exceptions_with_labels)
         suggested_patterns_without_labels = self._get_patterns_without_labels(all_exceptions)
-        LOGGER.info("Finished suggesting patterns %.2f s", time() - t_start)
-        return SuggestPattern(
+        LOGGER.info("Finished suggesting patterns %.2f s", monotonic() - t_start)
+        patterns = SuggestPattern(
             suggestionsWithLabels=suggested_patterns_with_labels,
             suggestionsWithoutLabels=suggested_patterns_without_labels,
         )
+        return [Reply(patterns.model_dump_json())]

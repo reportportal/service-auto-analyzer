@@ -12,16 +12,18 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
+from app.commons.model.launch_objects import SuggestPattern
 from app.commons.model.test_item_index import LogData, TestItemIndexData
-from app.commons.os_client import OsClient
+from app.db.db_access import DbAccess
 from app.service.suggest_patterns_service import SuggestPatternsService
-from app.utils.utils import read_json_file
+from app.utils.file_utils import read_json_file
+from app.utils.utils import ALL_BASE_ISSUE_TYPES
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
+from test.replies import reply_model
 
 
 @pytest.fixture
@@ -42,7 +44,6 @@ def _build_log(detected_message: str, log_id: str) -> LogData:
         original_message=detected_message,
         message=detected_message,
         message_lines=1,
-        message_words_number=1,
         message_extended=detected_message,
         message_without_params_extended=detected_message,
         message_without_params_and_brackets=detected_message,
@@ -56,39 +57,36 @@ def _build_log(detected_message: str, log_id: str) -> LogData:
         only_numbers="",
         potential_status_codes="",
         found_exceptions="",
-        found_exceptions_extended="",
         found_tests_and_methods="",
         urls="",
-        paths="",
         message_params="",
         whole_message=detected_message,
     )
 
 
-def _build_hit(issue_type: str, detected_message: str, idx: int) -> SimpleNamespace:
-    test_item = TestItemIndexData(
+def _build_item(issue_type: str, detected_message: str, idx: int) -> TestItemIndexData:
+    return TestItemIndexData(
         test_item_id=f"ti-{idx}",
         launch_id="l-1",
         issue_type=issue_type,
         logs=[_build_log(detected_message, f"log-{idx}")],
     )
-    return SimpleNamespace(source=test_item)
 
 
 @pytest.fixture
-def os_client_mock() -> mock.Mock:
-    return mock.Mock(spec=OsClient)
+def db_access_mock() -> mock.Mock:
+    return mock.Mock(spec=DbAccess)
 
 
 @pytest.fixture
-def suggest_patterns_service(os_client_mock: mock.Mock) -> SuggestPatternsService:
-    """Create SuggestPatternsService with mocked OsClient."""
-    return SuggestPatternsService(APP_CONFIG, DEFAULT_SEARCH_CONFIG, os_client=os_client_mock)
+def suggest_patterns_service(db_access_mock: mock.Mock) -> SuggestPatternsService:
+    """Create SuggestPatternsService with mocked DbAccess."""
+    return SuggestPatternsService(APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access=db_access_mock)
 
 
 def test_suggest_patterns_calls_correct_services(
     suggest_patterns_service: SuggestPatternsService,
-    os_client_mock: mock.Mock,
+    db_access_mock: mock.Mock,
     test_data: dict[str, dict[str, dict[str, str]]],
 ) -> None:
     """Test that suggest_patterns method calls internal services with correct arguments."""
@@ -96,46 +94,16 @@ def test_suggest_patterns_calls_correct_services(
     entries = []
     for key in ["scan_results_ab", "scan_results_pb", "scan_results_si", "scan_results_ti"]:
         entries.extend(test_data[key])
-    hits = [
-        _build_hit(entry["_source"]["issue_type"], entry["_source"]["detected_message"], idx)
+    items = [
+        _build_item(entry["_source"]["issue_type"], entry["_source"]["detected_message"], idx)
         for idx, entry in enumerate(entries)
     ]
-    os_client_mock.search.return_value = hits
+    db_access_mock.iter_items_by_issue_types.return_value = items
 
     # Execute the method
-    result = suggest_patterns_service.suggest_patterns(test_project_id)
+    result = reply_model(suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)
 
-    # Verify os_client.search was called once
-    os_client_mock.search.assert_called_once()
-    search_args = os_client_mock.search.call_args[0]
-    assert search_args[0] == test_project_id, "search should use provided project ID"
-
-    query = search_args[1]
-    assert "query" in query, "search should have query key"
-    assert "bool" in query["query"], "search should have bool query"
-    assert "filter" in query["query"]["bool"], "search should have filter clause"
-
-    should_clause = query["query"]["bool"]["filter"][0]["bool"]["should"]
-    assert len(should_clause) == 5, "search should have 4 wildcard clauses"
-
-    patterns = {f"{label}*" for label in ["ab", "pb", "si", "ti", "nd"]}
-    for clause in should_clause:
-        wildcard = clause["wildcard"]["issue_type"]["value"]
-        case_insensitive = clause["wildcard"]["issue_type"]["case_insensitive"]
-        assert wildcard in patterns, f"wildcard should be one of '{patterns}'"
-        assert case_insensitive, "wildcard should be case insensitive"
-
-    # Verify sort by start_time
-    assert "sort" in query, "search should have sort"
-    assert "start_time" in query["sort"], "search should sort by start_time"
-    assert query["sort"]["start_time"] == "desc", "search should sort by start_time descending"
-
-    # Verify size parameter
-    assert "size" in query, "search should have size parameter"
-    assert query["size"] == APP_CONFIG.esChunkNumber, "search should use app esChunkNumber"
-
-    # Verify boost parameters were added by append_aa_ma_boosts
-    assert "should" not in query["query"]["bool"], "search should have should clause with boosts"
+    db_access_mock.iter_items_by_issue_types.assert_called_once_with(test_project_id, ALL_BASE_ISSUE_TYPES)
 
     # Verify result structure
     assert result.suggestionsWithLabels is not None, "result should have suggestionsWithLabels"
@@ -146,17 +114,17 @@ def test_suggest_patterns_calls_correct_services(
 
 def test_suggest_patterns_with_nonexistent_index(
     suggest_patterns_service: SuggestPatternsService,
-    os_client_mock: mock.Mock,
+    db_access_mock: mock.Mock,
 ) -> None:
     """Test suggest_patterns when index does not exist."""
     test_project_id = 999
-    os_client_mock.search.return_value = []
+    db_access_mock.iter_items_by_issue_types.return_value = []
 
     # Execute the method
-    result = suggest_patterns_service.suggest_patterns(test_project_id)
+    result = reply_model(suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)
 
     # Verify search was called
-    os_client_mock.search.assert_called_once()
+    db_access_mock.iter_items_by_issue_types.assert_called_once_with(test_project_id, ALL_BASE_ISSUE_TYPES)
 
     # Verify result contains empty lists
     assert result.suggestionsWithLabels == [], "suggestionsWithLabels should be empty for non-existent index"
@@ -165,24 +133,24 @@ def test_suggest_patterns_with_nonexistent_index(
 
 def test_suggest_patterns_filters_and_aggregates_exceptions(
     suggest_patterns_service: SuggestPatternsService,
-    os_client_mock: mock.Mock,
+    db_access_mock: mock.Mock,
 ) -> None:
     """Test that suggest_patterns correctly filters and aggregates exceptions."""
     test_project_id = 456
 
-    hits = []
+    items = []
     for idx in range(10):
-        hits.append(_build_hit("AB001", "java.lang.NullPointerException at test", idx))
-    hits.append(_build_hit("PB001", "java.lang.NullPointerException at test", 10))
-    hits.append(_build_hit("TI001", "java.lang.NullPointerException at test", 11))
-    hits.append(_build_hit("TI001", "java.lang.NullPointerException at test", 12))
-    os_client_mock.search.return_value = hits
+        items.append(_build_item("AB001", "java.lang.NullPointerException at test", idx))
+    items.append(_build_item("PB001", "java.lang.NullPointerException at test", 10))
+    items.append(_build_item("TI001", "java.lang.NullPointerException at test", 11))
+    items.append(_build_item("TI001", "java.lang.NullPointerException at test", 12))
+    db_access_mock.iter_items_by_issue_types.return_value = items
 
     # Execute the method
-    result = suggest_patterns_service.suggest_patterns(test_project_id)
+    result = reply_model(suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)
 
     # Verify search was called once
-    os_client_mock.search.assert_called_once()
+    db_access_mock.iter_items_by_issue_types.assert_called_once_with(test_project_id, ALL_BASE_ISSUE_TYPES)
 
     # The NullPointerException appears 13 times total (10 AB, 1 PB, 2 TI)
     # TI should not be counted in suggestionsWithLabels
@@ -200,68 +168,19 @@ def test_suggest_patterns_filters_and_aggregates_exceptions(
 
 def test_suggest_patterns_with_empty_results(
     suggest_patterns_service: SuggestPatternsService,
-    os_client_mock: mock.Mock,
+    db_access_mock: mock.Mock,
 ) -> None:
     """Test suggest_patterns when all scan results are empty."""
     test_project_id = 789
 
-    os_client_mock.search.return_value = []
+    db_access_mock.iter_items_by_issue_types.return_value = []
 
     # Execute the method
-    result = suggest_patterns_service.suggest_patterns(test_project_id)
+    result = reply_model(suggest_patterns_service.suggest_patterns(test_project_id), SuggestPattern)
 
     # Verify search was called once
-    os_client_mock.search.assert_called_once()
+    db_access_mock.iter_items_by_issue_types.assert_called_once_with(test_project_id, ALL_BASE_ISSUE_TYPES)
 
     # Verify result contains empty lists
     assert result.suggestionsWithLabels == [], "suggestionsWithLabels should be empty when no data found"
     assert result.suggestionsWithoutLabels == [], "suggestionsWithoutLabels should be empty when no data found"
-
-
-def test_suggest_patterns_query_structure_with_different_config() -> None:
-    """Test that query structure respects different app and search configurations."""
-    # Create service with custom configuration
-    from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
-
-    es_chunk_number = 500
-    custom_app_config = ApplicationConfig(
-        esHost="http://localhost:9200",
-        esUser="",
-        esPassword="",
-        esVerifyCerts=False,
-        esUseSsl=False,
-        esSslShowWarn=False,
-        turnOffSslVerification=True,
-        esCAcert="",
-        esClientCert="",
-        esClientKey="",
-        appVersion="",
-        datastoreBucketPrefix="",
-        filesystemDefaultPath="",
-        esChunkNumber=es_chunk_number,
-        datastoreType="filesystem",
-        datastoreEndpoint="",
-        esProjectIndexPrefix="custom_prefix_",
-        esChunkNumberUpdateClusters=500,
-    )
-
-    custom_search_config = SearchConfig(
-        BoostAA=10.0,
-        BoostMA=5.0,
-        BoostLaunch=2.0,
-    )
-
-    os_client_mock = mock.Mock(spec=OsClient)
-    os_client_mock.search.return_value = []
-    service = SuggestPatternsService(custom_app_config, custom_search_config, os_client=os_client_mock)
-
-    test_project_id = 111
-
-    # Execute the method
-    service.suggest_patterns(test_project_id)
-
-    os_client_mock.search.assert_called_once()
-    query = os_client_mock.search.call_args[0][1]
-
-    # Verify first scan call uses custom chunk size
-    assert query["size"] == es_chunk_number, "Query should use custom esChunkNumber"

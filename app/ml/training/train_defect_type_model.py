@@ -17,19 +17,21 @@ import os
 import random
 from collections import Counter, defaultdict
 from datetime import datetime
-from time import time
+from time import monotonic
 from typing import Any, Optional, Type, TypeVar
 
 import numpy as np
 import scipy.stats as stats
 from sklearn.model_selection import train_test_split
 
-from app.commons import logging, object_saving
+from app import storage
+from app.commons import logging
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
-from app.commons.os_client import OsClient
+from app.db.db_access import DbAccess
+from app.db.os_db_access import OsDbAccess
 from app.ml.models import CustomDefectTypeModel, DefectTypeModel
 from app.ml.models.defect_type_model import DATA_FIELD
 from app.ml.training import (
@@ -38,7 +40,6 @@ from app.ml.training import (
     TRAIN_DATA_RANDOM_STATES,
     TrainingEntry,
     balance_data,
-    build_issue_history_query,
     select_history_negative_types,
     validate_proportions,
 )
@@ -253,7 +254,7 @@ def build_entries_from_item(test_item: TestItemIndexData) -> list[TrainingEntry[
 class DefectTypeModelTraining:
     app_config: ApplicationConfig
     search_cfg: SearchConfig
-    os_client: OsClient
+    db_access: DbAccess
     baseline_model: Optional[DefectTypeModel] = None
     model_chooser: Optional[ModelChooser]
     model_class: Type[DefectTypeModel]
@@ -265,16 +266,15 @@ class DefectTypeModelTraining:
         model_chooser: Optional[ModelChooser] = None,
         model_class: Optional[Type[DefectTypeModel]] = None,
         *,
-        os_client: Optional[OsClient] = None,
+        db_access: Optional[DbAccess] = None,
     ) -> None:
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.os_client = os_client or OsClient(app_config=app_config)
+        self.db_access = db_access or OsDbAccess(app_config, search_cfg)
         if search_cfg.GlobalDefectTypeModelFolder:
-            self.baseline_model = DefectTypeModel(
-                object_saving.create_filesystem(search_cfg.GlobalDefectTypeModelFolder)
-            )
-            self.baseline_model.load_model()
+            baseline_model = DefectTypeModel(storage.create_filesystem(search_cfg.GlobalDefectTypeModelFolder))
+            baseline_model.load_model()
+            self.baseline_model = baseline_model
         self.model_chooser = model_chooser
         self.model_class = model_class if model_class else CustomDefectTypeModel
 
@@ -282,12 +282,10 @@ class DefectTypeModelTraining:
         self, projects: list[int], stat_data_storage: Optional[DefaultDict[str, dict[str, Any]]]
     ) -> list[TrainingEntry[str]]:
         data: list[TrainingEntry[str]] = []
-        start_time = time()
-        query = build_issue_history_query(self.app_config.esChunkNumber, ITEM_FIELDS_TO_RETRIEVE)
-
+        start_time = monotonic()
         for project in projects:
-            for hit in self.os_client.search(project, query) or []:
-                data.extend(build_entries_from_item(hit.source))
+            for test_item in self.db_access.iter_items_with_issue_history(project, ITEM_FIELDS_TO_RETRIEVE):
+                data.extend(build_entries_from_item(test_item))
 
         LOGGER.debug(f"Data gathered: {len(data)}")
         if stat_data_storage:
@@ -298,7 +296,7 @@ class DefectTypeModelTraining:
             for label, count in label_counts.items():
                 stat_data_storage[label]["data_size"] = count
             stat_data_storage["all"]["data_size"] = len(data)
-            stat_data_storage["all"]["time_spent"] = time() - start_time
+            stat_data_storage["all"]["time_spent"] = monotonic() - start_time
         return data
 
     def _train_several_times(
@@ -311,7 +309,7 @@ class DefectTypeModelTraining:
         return train_several_times(new_model, label, data, random_states, self.baseline_model)
 
     def train(self, project_info: TrainInfo) -> tuple[int, dict[str, dict[str, Any]]]:
-        start_time = time()
+        start_time = monotonic()
         model_name = f'{project_info.model_type.name}_model_{datetime.now().strftime("%Y-%m-%d")}'
         if self.search_cfg.GlobalDefectTypeModelFolder:
             baseline_model_folder = os.path.basename(self.search_cfg.GlobalDefectTypeModelFolder)
@@ -319,9 +317,9 @@ class DefectTypeModelTraining:
             baseline_model_folder = ""
         new_model_folder = f"{project_info.model_type.name}_model/{model_name}/"
 
-        LOGGER.info(f'Train "{ModelType.defect_type.name}" model using class: {self.model_class}')
+        LOGGER.info(f'Train "{ModelType.defect_type.name}" model using class: {self.model_class.__name__}')
         new_model = self.model_class(
-            object_saving.create(self.app_config, project_info.project, new_model_folder),
+            storage.create(self.app_config, project_info.project, new_model_folder),
             n_estimators=self.search_cfg.DefectTypeModelNumEstimators,
         )
 
@@ -345,7 +343,7 @@ class DefectTypeModelTraining:
 
         unique_labels = {entry.issue_type for entry in data if entry.issue_type}
         for label in unique_labels:
-            time_training = time()
+            time_training = monotonic()
             LOGGER.info(f"Label to train the model {label}")
 
             baseline_model_results, new_model_results, bad_data_proportion, proportion_binary_labels = (
@@ -393,7 +391,7 @@ class DefectTypeModelTraining:
                 if train_log_info[label]["baseline_mean_metric"] > 0.001:
                     f1_baseline_models.append(train_log_info[label]["baseline_mean_metric"])
                     f1_chosen_models.append(train_log_info[label]["baseline_mean_metric"])
-            train_log_info[label]["time_spent"] += time() - time_training
+            train_log_info[label]["time_spent"] += monotonic() - time_training
 
         LOGGER.debug(f"Custom models were for labels: {custom_models}")
         if len(custom_models):
@@ -404,7 +402,7 @@ class DefectTypeModelTraining:
                 self.model_chooser.delete_old_model(project_info.model_type, project_info.project)
             new_model.save_model()
 
-        time_spent = time() - start_time
+        time_spent = monotonic() - start_time
         LOGGER.info("Finished for %d s", time_spent)
         train_log_info["all"]["time_spent"] = time_spent
         train_log_info["all"]["data_proportion"] = data_proportion_min

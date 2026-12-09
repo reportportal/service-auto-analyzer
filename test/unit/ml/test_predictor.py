@@ -21,7 +21,7 @@ from app.commons.model.db import Hit
 from app.commons.model.launch_objects import RelevantItem
 from app.commons.model.ml import ModelType
 from app.commons.model.test_item_index import LogData, TestItemIndexData
-from app.commons.query_builder import get_log_inner_hits_name
+from app.db.query_builder import get_log_inner_hits_name
 from app.ml.boosting_featurizer import BoostingFeaturizer
 from app.ml.predictor import (
     PREDICTION_CLASSES,
@@ -391,7 +391,6 @@ class TestAutoAnalysisPredictor:
         assert [result.data.mrHit.source.test_item_id for result in results] == ["456", "789"]
         assert [result.label for result in results] == [1, 0]
         assert [result.original_position for result in results] == [0, 1]
-        assert [result.data.mrHit.normalized_score for result in results] == [1.0, pytest.approx(0.5 / 0.95)]
 
     def test_predict_result_structure(self):
         """Test that PredictionResult objects have correct structure."""

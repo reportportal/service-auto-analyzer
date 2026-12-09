@@ -11,9 +11,8 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-import json
-from time import time
-from typing import Any, Optional
+from time import monotonic
+from typing import Optional
 
 from app.commons import logging
 from app.commons.model.launch_objects import (
@@ -22,7 +21,10 @@ from app.commons.model.launch_objects import (
     SearchLogInfo,
     SearchLogs,
 )
-from app.commons.os_client import OsClient
+from app.commons.model.processing import Reply, to_json_list
+from app.commons.model.test_item_index import LogData, TestItemIndexData
+from app.db.db_access import DbAccess
+from app.db.os_db_access import OsDbAccess
 from app.utils import text_processing, utils
 
 LOGGER = logging.getLogger("analyzerApp.searchService")
@@ -51,86 +53,39 @@ def prepare_log_messages_for_search(search_req: SearchLogs) -> list[str]:
 class SearchService:
     app_config: ApplicationConfig
     search_cfg: SearchConfig
-    os_client: OsClient
+    db_access: DbAccess
 
     def __init__(
-        self, app_config: ApplicationConfig, search_cfg: SearchConfig, *, os_client: Optional[OsClient] = None
+        self, app_config: ApplicationConfig, search_cfg: SearchConfig, *, db_access: Optional[DbAccess] = None
     ):
         """Initialize SearchService
 
         :param app_config: Application configuration object
         :param search_cfg: Search configuration object
-        :param os_client: Optional OsClient instance. If not provided, a new one will be created.
+        :param db_access: Optional data access. If not provided, an OpenSearch one will be created.
         """
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.os_client = os_client or OsClient(app_config=self.app_config)
+        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
 
-    def _build_search_query(self, search_req: SearchLogs, log_messages: list[str]) -> dict[str, Any]:
-        """Build search query for Test Item-centric index."""
-        min_log_level = search_req.analyzerConfig.minimumLogLevel
-        min_should_match = text_processing.prepare_es_min_should_match(
-            search_req.analyzerConfig.searchLogsMinShouldMatch / 100
-        )
-        nested_should = [
-            utils.build_more_like_this_query(
-                min_should_match,
-                message,
-                field_name="logs.message",
-                boost=utils.BOOST_NEUTRAL,
-                max_query_terms=self.search_cfg.MaxQueryTerms,
-            )
-            for message in log_messages
-        ]
+    def search_logs(self, search_req: SearchLogs) -> list[Reply]:
+        """Search for logs similar to the given logs.
 
-        query: dict[str, Any] = {
-            "size": self.app_config.esChunkNumber,
-            "query": {
-                "bool": {
-                    "filter": [
-                        {"exists": {"field": "issue_type"}},
-                        {"terms": {"launch_id": search_req.filteredLaunchIds}},
-                    ],
-                    "must_not": [{"term": {"test_item_id": str(search_req.itemId)}}],
-                    "must": [
-                        {
-                            "bool": {
-                                "should": [
-                                    {"wildcard": {"issue_type": {"value": "ti*", "case_insensitive": True}}},
-                                ]
-                            }
-                        },
-                        {
-                            "nested": {
-                                "path": "logs",
-                                "score_mode": search_req.analyzerConfig.searchScoreMode,
-                                "query": {
-                                    "bool": {
-                                        "filter": [{"range": {"logs.log_level": {"gte": min_log_level}}}],
-                                        "should": nested_should,
-                                    }
-                                },
-                            }
-                        },
-                    ],
-                }
-            },
-        }
+        :param search_req: The search request
+        :return: The reply with the found logs
+        """
+        return [Reply(to_json_list(self._search_logs(search_req)))]
 
-        utils.append_aa_ma_boosts(query, self.search_cfg)
-        return query
-
-    def search_logs(self, search_req: SearchLogs) -> list[SearchLogInfo]:
+    def _search_logs(self, search_req: SearchLogs) -> list[SearchLogInfo]:
         """Get all logs similar to given logs"""
         LOGGER.info(f"Started searching for test item with id: {search_req.itemId}")
         LOGGER.debug(f"Started searching by request: {search_req.model_dump_json()}")
-        t_start = time()
+        t_start = monotonic()
         log_messages = prepare_log_messages_for_search(search_req)
         if not log_messages:
             return []
 
-        query = self._build_search_query(search_req, log_messages)
-        search_results = list(self.os_client.search(search_req.projectId, query) or [])
+        search_results = self.db_access.search_for_similar_logs(search_req, log_messages)
         if not search_results:
             return []
 
@@ -144,17 +99,21 @@ class SearchService:
             " ".join(text_processing.get_potential_status_codes(message)) for message in log_messages
         ]
 
-        candidates: list[tuple[Any, list[tuple[Any, str]], list[str]]] = []
+        candidates: list[tuple[TestItemIndexData, list[tuple[LogData, str]], list[str]]] = []
         joined_item_messages_list: list[str] = []
         for hit in search_results:
             source = hit.source
             if not source.logs:
                 continue
             logs_sorted = sorted(source.logs, key=lambda log: log.log_order if log.log_order else int(log.log_id))
-            logs_with_messages = [(log, log.message) for log in logs_sorted if log.message and log.message.strip()]
+            logs_with_messages: list[tuple[LogData, str]] = []
+            for sorted_log in logs_sorted:
+                message = sorted_log.message
+                if message and message.strip():
+                    logs_with_messages.append((sorted_log, message))
             if not logs_with_messages:
                 continue
-            log_messages_sorted: list[str] = [message for _, message in logs_with_messages if message]
+            log_messages_sorted = [message for _, message in logs_with_messages]
             joined_item_messages = "\n".join(log_messages_sorted)
             candidates.append((source, logs_with_messages, log_messages_sorted))
             joined_item_messages_list.append(joined_item_messages)
@@ -178,9 +137,9 @@ class SearchService:
             sim_idx = utils.get_max_similarity_idx(per_log_similarity)
             if sim_idx is None:
                 continue
-            best_log = logs_with_messages[sim_idx][0]
+            best_log, best_message = logs_with_messages[sim_idx]
 
-            request_similarity = text_processing.calculate_text_similarity(best_log.message, log_messages)
+            request_similarity = text_processing.calculate_text_similarity(best_message, log_messages)
             best_request_similarity = 0.0
             best_request_index = None
             if request_similarity:
@@ -222,11 +181,11 @@ class SearchService:
         LOGGER.info(
             "Finished searching with %d results. It took %.2f sec.",
             len(final_results),
-            time() - t_start,
+            monotonic() - t_start,
         )
 
         LOGGER.debug(
             "Finished searching with the following results: %s",
-            json.dumps([res.model_dump() for res in final_results if res]),
+            to_json_list(res for res in final_results if res),
         )
         return final_results

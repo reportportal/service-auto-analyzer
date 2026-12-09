@@ -18,7 +18,7 @@ import dataclasses
 import random
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any, Generic, Optional, TypeVar
+from typing import Generic, Optional, TypeVar
 
 from app.commons import logging
 from app.commons.model.test_item_index import TestItemHistoryData
@@ -81,19 +81,6 @@ def validate_proportions(labels: list[int]) -> tuple[bool, float]:
         LOGGER.debug("Train data has a bad proportion: %.3f", data_proportion)
         bad_data = True
     return bad_data, data_proportion
-
-
-def build_issue_history_query(chunk_number: int, fields_to_retrieve: list[str]) -> dict[str, Any]:
-    return {
-        "_source": fields_to_retrieve,
-        "size": chunk_number,
-        "query": {
-            "nested": {
-                "path": "issue_history",
-                "query": {"exists": {"field": "issue_history.issue_type"}},
-            }
-        },
-    }
 
 
 def balance_data(

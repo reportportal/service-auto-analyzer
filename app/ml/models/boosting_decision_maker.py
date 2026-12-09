@@ -18,8 +18,8 @@ from sklearn.metrics import classification_report, confusion_matrix, f1_score
 from xgboost import XGBClassifier
 
 from app.commons import logging
-from app.commons.object_saving.object_saver import ObjectSaver
 from app.ml.models import MlModel
+from app.storage.object_saver import ObjectSaver
 from app.utils import text_processing
 
 LOGGER = logging.getLogger("analyzerApp.boosting_decision_maker")

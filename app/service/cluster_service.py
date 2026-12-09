@@ -15,9 +15,8 @@
 import hashlib
 import json
 from collections import defaultdict
-from dataclasses import dataclass
 from datetime import datetime
-from time import time
+from time import monotonic
 from typing import Any, Optional
 
 import numpy as np
@@ -25,84 +24,24 @@ from sklearn.feature_extraction.text import CountVectorizer
 
 from app.commons import clustering, log_merger, logging, request_factory
 from app.commons.model import TestItemIndexData
-from app.commons.model.db import Hit
+from app.commons.model.clustering import ClusterInfo, ClusterLog, ClusterResult, LaunchInfoForClustering
 from app.commons.model.launch_objects import (
     ApplicationConfig,
-    ClusterInfo,
-    ClusterResult,
-    LaunchInfoForClustering,
     SearchConfig,
 )
+from app.commons.model.processing import Reply
 from app.commons.model.test_item_index import (
-    ClusterLogData,
     LogClusterData,
-    LogData,
     MergedLogData,
     MergedLogsClusterData,
 )
-from app.commons.os_client import OsClient
 from app.commons.prepared_log import PreparedLogMessageClustering
+from app.db.db_access import ClusterHit, DbAccess
+from app.db.os_db_access import OsDbAccess
+from app.db.query_builder import LOGS_PATH, MERGED_LOGS_PATH
 from app.utils import text_processing, utils
 
 LOGGER = logging.getLogger("analyzerApp.clusterService")
-
-LOGS_PATH = "logs"
-MERGED_LOGS_PATH = "merged_small_logs"
-CLUSTER_LOG_FIELDS = [
-    "whole_message",
-    "cluster_id",
-    "cluster_message",
-    "cluster_with_numbers",
-    "found_exceptions",
-    "potential_status_codes",
-    "log_level",
-]
-
-
-@dataclass
-class Log:
-    test_item_id: str
-    message: str
-    data: ClusterLogData
-    log_ids: list[str]
-    launch_id: Optional[str] = None
-    merged: bool = False
-    # Source of the cluster message, numbers are kept here and removed later according to `cleanNumbers`
-    whole_message: str = ""
-
-    @classmethod
-    def create(
-        cls,
-        test_item_id: str,
-        message: str,
-        data: ClusterLogData,
-        launch_id: Optional[str] = None,
-        whole_message: Optional[str] = None,
-    ) -> "Log":
-        """Create a log entry for clustering from a single or a merged log entry.
-
-        :param test_item_id: Identifier of the Test Item the log entry belongs to
-        :param message: Message prepared for clustering
-        :param data: Single (`LogData`) or merged (`MergedLogData`) log entry
-        :param launch_id: Identifier of the Launch the log entry belongs to
-        :param whole_message: Source of the cluster message, `data.whole_message` is used if not specified
-        :return: Log entry for clustering
-        """
-        if whole_message is None:
-            whole_message = data.whole_message or ""
-        if isinstance(data, MergedLogData):
-            return cls(
-                test_item_id,
-                message,
-                data,
-                list(data.log_ids),
-                launch_id=launch_id,
-                merged=True,
-                whole_message=whole_message,
-            )
-        if isinstance(data, LogData):
-            return cls(test_item_id, message, data, [data.log_id], launch_id=launch_id, whole_message=whole_message)
-        raise ValueError(f"Unsupported log data type: {type(data).__name__}")
 
 
 def get_number_of_log_lines(merged: bool, launch_info: LaunchInfoForClustering) -> int:
@@ -150,7 +89,9 @@ def _is_cluster_message_compatible(cluster_message: str, launch_info: LaunchInfo
     )
 
 
-def find_non_zero_id_non_empty_message(group: list[int], logs: dict[int, Log]) -> tuple[Optional[int], Optional[str]]:
+def find_non_zero_id_non_empty_message(
+    group: list[int], logs: dict[int, ClusterLog]
+) -> tuple[Optional[int], Optional[str]]:
     cluster_id: Optional[int] = None
     cluster_message: Optional[str] = None
     for ind in group:
@@ -166,7 +107,7 @@ def find_non_zero_id_non_empty_message(group: list[int], logs: dict[int, Log]) -
 
 
 def collect_log_and_item_ids(
-    cluster: list[int], logs: dict[int, Log], launch_info: LaunchInfoForClustering
+    cluster: list[int], logs: dict[int, ClusterLog], launch_info: LaunchInfoForClustering
 ) -> tuple[list[int], list[int]]:
     new_group_log_ids: list[int] = []
     new_group_test_items: list[int] = []
@@ -182,7 +123,7 @@ def collect_log_and_item_ids(
     return new_group_log_ids, new_group_test_items
 
 
-def regroup_logs_by_error_and_status_codes(logs: list[Log]) -> list[list[int]]:
+def regroup_logs_by_error_and_status_codes(logs: list[ClusterLog]) -> list[list[int]]:
     regrouped_by_error = defaultdict(list)
     for i, log in enumerate(logs):
         found_exceptions_raw: str = log.data.found_exceptions or ""
@@ -195,7 +136,9 @@ def regroup_logs_by_error_and_status_codes(logs: list[Log]) -> list[list[int]]:
     return list(regrouped_by_error.values())
 
 
-def cluster_messages_with_grouping_by_error(logs: list[Log], min_match_threshold: float) -> dict[int, list[int]]:
+def cluster_messages_with_grouping_by_error(
+    logs: list[ClusterLog], min_match_threshold: float
+) -> dict[int, list[int]]:
     regrouped_by_error = regroup_logs_by_error_and_status_codes(logs)
     all_clusters: dict[int, list[int]] = defaultdict(list)
     start_cluster_id = 0
@@ -217,7 +160,7 @@ def cluster_messages_with_grouping_by_error(logs: list[Log], min_match_threshold
 
 def calculate_hash(
     group_ids: list[int],
-    logs: list[Log],
+    logs: list[ClusterLog],
     launch_info: LaunchInfoForClustering,
 ) -> tuple[int, str]:
     group_logs = []
@@ -244,7 +187,7 @@ def calculate_hash(
 
 
 def create_new_cluster(
-    similar_logs: dict[int, Log], launch_info: LaunchInfoForClustering, min_should_match: float
+    similar_logs: dict[int, ClusterLog], launch_info: LaunchInfoForClustering, min_should_match: float
 ) -> Optional[ClusterInfo]:
     similar_log_messages = [similar_logs[idx].message for idx in sorted(similar_logs.keys())]
     local_clusters = clustering.find_clusters(similar_log_messages, threshold=min_should_match)
@@ -284,19 +227,19 @@ def _prepare_whole_message_for_clustering(original_message: Optional[str]) -> st
 
 def generate_clustering_messages(
     launch_info: LaunchInfoForClustering, prepared_items: list[TestItemIndexData]
-) -> list[Log]:
+) -> list[ClusterLog]:
     """Generate messages which will be used for clustering, save their metadata.
 
     Small log entries of one log level of a Test Item are merged into one entry, see `log_merger.merge_small_logs`.
     """
-    logs: list[Log] = []
+    logs: list[ClusterLog] = []
     for item in prepared_items:
         big_logs, small_log_groups = log_merger.merge_small_logs(item.get_sorted_logs())
         for log in big_logs:
             log_message = _prepare_clustering_message(log.message_for_clustering, launch_info, merged=False)
             if log_message:
                 whole_message = _prepare_whole_message_for_clustering(log.original_message)
-                logs.append(Log.create(item.test_item_id, log_message, log, whole_message=whole_message))
+                logs.append(ClusterLog.create(item.test_item_id, log_message, log, whole_message=whole_message))
         for small_logs in small_log_groups:
             small_logs = [
                 log
@@ -312,7 +255,7 @@ def generate_clustering_messages(
                 _prepare_whole_message_for_clustering(log.original_message).strip() for log in small_logs
             )
             logs.append(
-                Log.create(
+                ClusterLog.create(
                     item.test_item_id, log_message, MergedLogData.from_logs(small_logs), whole_message=whole_message
                 )
             )
@@ -338,7 +281,7 @@ def compile_results(
 def gather_cluster_results(
     initial_clusters: dict[int, list[int]],
     additional_clusters: dict[int, ClusterInfo],
-    logs: list[Log],
+    logs: list[ClusterLog],
     launch_info: LaunchInfoForClustering,
 ) -> tuple[list[ClusterInfo], list[LogClusterData], list[MergedLogsClusterData]]:
     updates: list[LogClusterData] = []
@@ -413,133 +356,25 @@ def gather_cluster_results(
 class ClusterService:
     app_config: ApplicationConfig
     search_cfg: SearchConfig
-    os_client: OsClient
+    db_access: DbAccess
 
     def __init__(
-        self, app_config: ApplicationConfig, search_cfg: SearchConfig, *, os_client: Optional[OsClient] = None
+        self, app_config: ApplicationConfig, search_cfg: SearchConfig, *, db_access: Optional[DbAccess] = None
     ) -> None:
         """Initialize ClusterService
 
         :param app_config: Application configuration object
         :param search_cfg: Search configuration object
-        :param os_client: Optional OsClient instance. If not provided, a new one will be created.
+        :param db_access: Optional data access. If not provided, an OpenSearch one will be created.
         """
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.os_client = os_client or OsClient(app_config=self.app_config)
+        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
 
-    def _get_query_with_start_time_decay(self, main_query: dict[str, Any]) -> dict[str, Any]:
-        return {
-            "_source": main_query["_source"],
-            "size": main_query["size"],
-            "query": {
-                "function_score": {
-                    "query": main_query["query"],
-                    "functions": [
-                        {
-                            "exp": {
-                                "start_time": {
-                                    "origin": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                                    "scale": "7d",
-                                    "offset": "1d",
-                                    "decay": self.search_cfg.TimeWeightDecay,
-                                }
-                            }
-                        },
-                        {"script_score": {"script": {"source": "0.2"}}},
-                    ],
-                    "score_mode": "max",
-                    "boost_mode": "multiply",
-                }
-            },
-        }
-
-    def _build_search_similar_items_query(
-        self,
-        queried_log: Log,
-        launch_info: LaunchInfoForClustering,
-        min_should_match: str = "95%",
-    ) -> dict[str, Any]:
-        """Build search query.
-
-        Merged log entries are searched among merged log entries only, and single log entries among single ones.
-        """
-        path = MERGED_LOGS_PATH if queried_log.merged else LOGS_PATH
-        log_id_field = "log_ids" if queried_log.merged else "log_id"
-        nested_must = [
-            utils.build_more_like_this_query(
-                min_should_match,
-                queried_log.message,
-                field_name=f"{path}.whole_message",
-                boost=utils.BOOST_NEUTRAL,
-                max_query_terms=self.search_cfg.MaxQueryTerms,
-            )
-        ]
-        found_exceptions = queried_log.data.found_exceptions
-        if found_exceptions and found_exceptions.strip():
-            nested_must.append(
-                utils.build_more_like_this_query(
-                    "1",
-                    found_exceptions,
-                    field_name=f"{path}.found_exceptions",
-                    boost=utils.BOOST_NEUTRAL,
-                    override_min_should_match="1",
-                    max_query_terms=self.search_cfg.MaxQueryTerms,
-                )
-            )
-        # Clustering requires the same codes in the same order, so the exact sequence is matched.
-        status_codes_query = utils.build_status_codes_exact_query(
-            queried_log.data.potential_status_codes or "", field_name=f"{path}.potential_status_codes"
-        )
-        if status_codes_query:
-            nested_must.append(status_codes_query)
-
-        nested_query = {
-            "nested": {
-                "path": path,
-                "score_mode": "max",
-                "query": {
-                    "bool": {
-                        "filter": [
-                            {
-                                "range": {
-                                    f"{path}.log_level": {"gte": launch_info.launch.analyzerConfig.minimumLogLevel}
-                                }
-                            },
-                            {"term": {f"{path}.cluster_with_numbers": not launch_info.cleanNumbers}},
-                        ],
-                        "must": [{"wildcard": {f"{path}.cluster_message": "*"}}, *nested_must],
-                    }
-                },
-                "inner_hits": {
-                    "size": 5,
-                    "_source": [f"{path}.{field}" for field in [log_id_field, *CLUSTER_LOG_FIELDS]],
-                },
-            }
-        }
-
-        query: dict[str, Any] = {
-            "_source": ["launch_id", "launch_name", "test_item_id"],
-            "size": 10,
-            "query": {
-                "bool": {
-                    "filter": [{"exists": {"field": "issue_type"}}],
-                    "must_not": [{"term": {"test_item_id": queried_log.test_item_id}}],
-                    "should": [],
-                    "must": [nested_query],
-                }
-            },
-        }
-        if launch_info.forUpdate:
-            query["query"]["bool"]["should"].append({"term": {"launch_id": launch_info.launch.launchId}})
-        else:
-            query["query"]["bool"]["must_not"].append({"term": {"launch_id": launch_info.launch.launchId}})
-        query["query"]["bool"]["should"].append({"term": {"launch_name": launch_info.launch.launchName}})
-        return self._get_query_with_start_time_decay(query)
-
+    @staticmethod
     def _collect_similar_logs(
-        self, log: Log, launch_info: LaunchInfoForClustering, hits: list[Hit[TestItemIndexData]]
-    ) -> dict[int, Log]:
+        log: ClusterLog, launch_info: LaunchInfoForClustering, hits: list[ClusterHit]
+    ) -> dict[int, ClusterLog]:
         """Collect found logs, which can join the cluster of the given log.
 
         :param log: Log of the launch, which is the first one in its cluster
@@ -547,28 +382,18 @@ class ClusterService:
         :param hits: Test Items found for the log, best scored first
         :return: The given log with index 0 and suitable found logs
         """
-        log_dict_part: dict[int, Log] = {0: log}
+        log_dict_part: dict[int, ClusterLog] = {0: log}
         path = MERGED_LOGS_PATH if log.merged else LOGS_PATH
         ind = 0
         for hit in hits:
-            inner_hits = hit.inner_hits
-            if not inner_hits:
-                continue
-            inner_hits_logs = inner_hits.get(path, {})
-            if not inner_hits_logs:
-                continue
-            for raw_inner_hit in inner_hits_logs.get("hits", {}).get("hits", []):
-                inner_log_data: ClusterLogData
-                if log.merged:
-                    inner_log_data = Hit[MergedLogData].from_dict(raw_inner_hit).source
-                else:
-                    inner_log_data = Hit[LogData].from_dict(raw_inner_hit).source
+            for log_hit in (hit.inner_hits or {}).get(path, []):
+                inner_log_data = log_hit.source
                 log_message = _prepare_clustering_message(inner_log_data.whole_message, launch_info, log.merged)
                 if not log_message:
                     continue
                 if not _is_cluster_message_compatible(inner_log_data.cluster_message, launch_info, log.merged):
                     continue
-                inner_log = Log.create(
+                inner_log = ClusterLog.create(
                     hit.source.test_item_id, log_message, inner_log_data, launch_id=hit.source.launch_id
                 )
 
@@ -591,14 +416,14 @@ class ClusterService:
     def _find_similar_clusters(
         self,
         groups: dict[int, list[int]],
-        logs: list[Log],
+        logs: list[ClusterLog],
         launch_info: LaunchInfoForClustering,
         min_match_threshold: float,
     ) -> dict[int, ClusterInfo]:
         """Find clusters of previous launches, which groups of the launch logs can join.
 
-        Group queries do not depend on each other, so they are sent in batches of multi searches. Each query returns
-        only its best scored Test Items, not all matching ones, so the cost does not grow with the index size.
+        Group searches do not depend on each other, so they are sent together. Each search returns only the best
+        matching Test Items, not all matching ones, so the cost does not grow with the storage size.
 
         :param groups: Groups of the launch logs: group index mapped to indexes of its logs in `logs`
         :param logs: Logs of the launch
@@ -606,23 +431,15 @@ class ClusterService:
         :param min_match_threshold: Minimum similarity of logs in one cluster in the range [0.0, 1.0]
         :return: Group index mapped to the found cluster, only for groups which found one
         """
-        planned: list[tuple[int, Log, float]] = []
-        queries: list[dict[str, Any]] = []
+        planned: list[tuple[int, ClusterLog, float]] = []
         for global_group_idx, global_group in groups.items():
             log = logs[global_group[0]]
             min_should_match = utils.calculate_threshold_for_text(log.message, min_match_threshold)
             planned.append((global_group_idx, log, min_should_match))
-            queries.append(
-                self._build_search_similar_items_query(
-                    log,
-                    launch_info,
-                    min_should_match=text_processing.prepare_es_min_should_match(min_should_match),
-                )
-            )
 
         additional_clusters: dict[int, ClusterInfo] = {}
-        found_hits = self.os_client.msearch_batched(
-            launch_info.project, queries, self.search_cfg.AnalysisQueryBatchSize
+        found_hits = self.db_access.find_cluster_candidates(
+            launch_info, [(log, min_should_match) for _, log, min_should_match in planned]
         )
         for (global_group_idx, log, min_should_match), hits in zip(planned, found_hits):
             similar_logs = self._collect_similar_logs(log, launch_info, hits)
@@ -636,11 +453,19 @@ class ClusterService:
                 additional_clusters[global_group_idx] = new_cluster
         return additional_clusters
 
-    def find_clusters(self, launch_info: LaunchInfoForClustering) -> ClusterResult:
+    def find_clusters(self, launch_info: LaunchInfoForClustering) -> list[Reply]:
+        """Find clusters of similar logs in a launch.
+
+        :param launch_info: The launch to clusterize
+        :return: The reply with the found clusters
+        """
+        return [Reply(self._find_clusters(launch_info).model_dump_json())]
+
+    def _find_clusters(self, launch_info: LaunchInfoForClustering) -> ClusterResult:
         LOGGER.info(
             f"Started clusterizing logs for launch {launch_info.launch.launchId} in project {launch_info.project}"
         )
-        t_start = time()
+        t_start = monotonic()
         errors_found = []
         errors_count = 0
         common_clusters: list[ClusterInfo] = []
@@ -656,7 +481,7 @@ class ClusterService:
                 similarity_threshold_to_drop=config.similarityThresholdToDrop,
             )
 
-            logs: list[Log] = generate_clustering_messages(launch_info, prepared_items)
+            logs: list[ClusterLog] = generate_clustering_messages(launch_info, prepared_items)
             if not logs:
                 return ClusterResult(project=launch_info.project, launchId=launch_info.launch.launchId, clusters=[])
 
@@ -686,7 +511,7 @@ class ClusterService:
                         f"Cluster Id: {result.clusterId}; Cluster message: '{result.clusterMessage}'; Log IDs: "
                         + str(result.logIds)
                     )
-                self.os_client.bulk_update_cluster_info(
+                self.db_access.update_cluster_info(
                     launch_info.project,
                     db_updates,
                     merged_updates=merged_db_updates,
@@ -702,7 +527,7 @@ class ClusterService:
             launch_info.launch.launchId: {
                 "not_found": int(len(common_clusters) == 0),
                 "items_to_process": len(unique_log_ids),
-                "processed_time": time() - t_start,
+                "processed_time": monotonic() - t_start,
                 "found_clusters": len(common_clusters),
                 "launch_id": launch_info.launch.launchId,
                 "launch_name": launch_info.launch.launchName,
@@ -718,7 +543,7 @@ class ClusterService:
         }
 
         LOGGER.debug(f"Stats info: {json.dumps(results_to_share)}")
-        LOGGER.info("Processed the launch. It took %.2f sec.", time() - t_start)
+        LOGGER.info("Processed the launch. It took %.2f sec.", monotonic() - t_start)
         LOGGER.info("Finished clustering for the launch with %d clusters.", len(common_clusters))
         for cluster in common_clusters:
             # Put readable text instead of tokens

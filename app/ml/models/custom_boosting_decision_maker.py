@@ -14,8 +14,8 @@
 
 from typing import Optional, override
 
-from app.commons.object_saving.object_saver import ObjectSaver
 from app.ml.models.boosting_decision_maker import BoostingDecisionMaker
+from app.storage.object_saver import ObjectSaver
 
 
 class CustomBoostingDecisionMaker(BoostingDecisionMaker):

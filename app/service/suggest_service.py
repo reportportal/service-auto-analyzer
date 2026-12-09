@@ -12,12 +12,12 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-import json
 import traceback
-from time import time
-from typing import Any, Optional
+from time import monotonic
+from typing import Optional
 
 from app.commons import logging, request_factory, similarity_calculator
+from app.commons.log_match import item_match_score
 from app.commons.model.db import Hit
 from app.commons.model.launch_objects import (
     AnalyzerConf,
@@ -28,14 +28,15 @@ from app.commons.model.launch_objects import (
     TestItem,
     TestItemInfo,
 )
+from app.commons.model.processing import Reply, to_json_list
 from app.commons.model.test_item_index import TestItemIndexData
 from app.commons.model_chooser import ModelChooser
 from app.commons.namespace_finder import NamespaceFinder
-from app.commons.os_client import OsClient
-from app.commons.query_builder import TEST_ITEM_SOURCE_FIELDS, SuggestQueryBuilder, best_log_match
 from app.commons.similarity_filter import SimilarityFilter, choose_message_fields
+from app.db.db_access import DbAccess
+from app.db.os_db_access import OsDbAccess
+from app.db.query_builder import best_log_match
 from app.ml.predictor import PREDICTION_CLASSES, PredictionResult
-from app.service.analyzer_service import AnalyzerService
 from app.utils import utils
 
 LOGGER = logging.getLogger("analyzerApp.suggestService")
@@ -117,31 +118,28 @@ def rank_predictions(prediction_results: list[PredictionResult]) -> list[Predict
     )
 
 
-class SuggestService(AnalyzerService):
+class SuggestService:
     """The service serves suggestion lists in Make Decision modal."""
 
     app_config: ApplicationConfig
     search_cfg: SearchConfig
-    os_client: OsClient
+    db_access: DbAccess
     namespace_finder: NamespaceFinder
     model_chooser: ModelChooser
-    query_builder: SuggestQueryBuilder
 
     def __init__(
         self,
         model_chooser: ModelChooser,
         app_config: ApplicationConfig,
         search_cfg: SearchConfig,
-        os_client: Optional[OsClient] = None,
+        db_access: Optional[DbAccess] = None,
     ):
         self.model_chooser = model_chooser
         self.app_config = app_config
         self.search_cfg = search_cfg
-        super().__init__(search_cfg=self.search_cfg)
-        self.os_client = os_client or OsClient(app_config=self.app_config)
+        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
         self.suggest_threshold = 0.4
         self.namespace_finder = NamespaceFinder(app_config)
-        self.query_builder = SuggestQueryBuilder(self.search_cfg)
 
     def _get_config_for_boosting_suggests(self, analyzer_config: AnalyzerConf) -> dict:
         return {
@@ -153,70 +151,38 @@ class SuggestService(AnalyzerService):
             "time_weight_decay": self.search_cfg.TimeWeightDecay,
         }
 
-    def _build_item_query(self, test_item_info: TestItemInfo, request_item: TestItemIndexData) -> dict[str, Any]:
-        """Build a query to search for Test Items similar to the request one by all its logs.
-
-        :param test_item_info: The test item being analyzed
-        :param request_item: Request Test Item
-        :return: Complete OpenSearch query dictionary, or empty dict if no text to match
-        """
-        if test_item_info.analyzerConfig.minShouldMatch > 0:
-            min_should_match = f"{test_item_info.analyzerConfig.minShouldMatch}%"
-        else:
-            min_should_match = self.search_cfg.MinShouldMatch
-        query = self.query_builder.build(
-            request_item,
-            number_of_log_lines=test_item_info.analyzerConfig.numberOfLogLines,
-            min_should_match=min_should_match,
-            min_logs_to_match="1",
-            filter_no_defect=False,
-        )
-        if not query:
-            return {}
-        query = self.add_constraints_for_launches_into_query_suggest(query, test_item_info)
-        return self.add_query_with_start_time_decay(query, request_item.start_time)
-
-    def _query_suggested_items(
-        self,
-        test_item_info: TestItemInfo,
-        request_item: TestItemIndexData,
-    ) -> tuple[TestItemIndexData, list[Hit[TestItemIndexData]]]:
-        """Query OpenSearch for Test Items similar to the request one by all its logs.
-
-        :param test_item_info: The test item being analyzed
-        :param request_item: Request Test Item
-        :return: Request Test Item and found Test Items
-        """
-        query = self._build_item_query(test_item_info, request_item)
-        if not query:
-            return request_item, []
-        for hits in self.os_client.msearch_grouped(test_item_info.project, [{}, query]):
-            return request_item, hits
-        return request_item, []
-
     @staticmethod
     def _filter_by_similarity(
         test_item_info: TestItemInfo,
-        search_results: tuple[TestItemIndexData, list[Hit[TestItemIndexData]]],
-    ) -> tuple[TestItemIndexData, list[Hit[TestItemIndexData]]]:
+        request_item: TestItemIndexData,
+        hits: list[Hit[TestItemIndexData]],
+    ) -> list[Hit[TestItemIndexData]]:
         """Remove found Test Items which logs are not similar enough to the request logs by any message field.
 
         :param test_item_info: The test item being analyzed
-        :param search_results: Request Test Item and found Test Items
-        :return: Request Test Item and found Test Items with similar logs
+        :param request_item: Request Test Item
+        :param hits: Found Test Items
+        :return: Found Test Items with similar logs
         """
         similarity_filter = SimilarityFilter(
             choose_message_fields(test_item_info.analyzerConfig.numberOfLogLines),
             MIN_SIMILARITY_TO_SUGGEST,
             all_fields=False,
         )
-        return similarity_filter.filter(search_results)
+        return similarity_filter.filter(request_item, hits)
 
     def _prepare_request_data(self, test_item_info: TestItemInfo) -> tuple[Optional[TestItemIndexData], int]:
         """Prepare request Test Item for suggestion search.
 
-        For normal case: builds a Launch and calls prepare_test_items. For cluster case: queries OpenSearch for the
-        test item in the cluster and uses it with identity fields cleared.
+        ReportPortal has two suggestion modes, and this method prepares the request Test Item for each of them:
+
+        * Test Item mode (``clusterId == 0``): suggestions are requested for a concrete Test Item, whose logs come in
+          the request. A Launch is built from the request and passed to ``prepare_test_items``.
+        * Cluster mode (``clusterId != 0``): suggestions are requested for a whole cluster of a Launch (a "Unique
+          Error"). The request does not point to a Test Item whose logs can be searched by, so the storage is queried
+          for a Test Item of the Launch which has a log in the cluster. All Test Items of a cluster share the same
+          error, so any of them can represent it. Its identity fields are cleared to prevent boosting the history of
+          this particular Test Item, so suggestions depend only on the error logs.
 
         :param test_item_info: The test item to prepare data for
         :return: Tuple of (request Test Item or None if there are no logs to search by, test_item_id_for_suggest)
@@ -224,42 +190,18 @@ class SuggestService(AnalyzerService):
         test_item_id_for_suggest = test_item_info.testItemId
         if test_item_info.clusterId != 0:
             # Cluster case: find test item in cluster
-            query: dict[str, Any] = {
-                "_source": TEST_ITEM_SOURCE_FIELDS + ["logs"],
-                "size": 1,
-                "query": {
-                    "bool": {
-                        "must": [
-                            {"term": {"launch_id": str(test_item_info.launchId)}},
-                            {
-                                "nested": {
-                                    "path": "logs",
-                                    "query": {"term": {"logs.cluster_id": str(test_item_info.clusterId)}},
-                                }
-                            },
-                        ],
-                        "filter": [
-                            {"exists": {"field": "issue_type"}},
-                        ],
-                    }
-                },
-            }
-            found_test_item: Optional[TestItemIndexData] = None
-            # A plain search, not a scroll: only the first found Test Item is needed
-            for hits in self.os_client.msearch_grouped(test_item_info.project, [{}, query]):
-                if hits:
-                    found_test_item = hits[0].source
-                    test_item_id_for_suggest = utils.safe_int(found_test_item.test_item_id)
-                break
+            found_test_item = self.db_access.find_cluster_item(
+                test_item_info.project, test_item_info.launchId, test_item_info.clusterId
+            )
             if found_test_item is None or not found_test_item.logs:
                 return None, 0
+            test_item_id_for_suggest = utils.safe_int(found_test_item.test_item_id)
             # Clear identity fields to prevent boosting
             request_item = found_test_item.model_copy(
                 update={
                     "test_item_id": "0",
                     "test_item_name": None,
                     "test_case_hash": None,
-                    "unique_id": None,
                     "logs": found_test_item.get_sorted_logs(),
                 }
             )
@@ -272,7 +214,15 @@ class SuggestService(AnalyzerService):
                 return None, test_item_id_for_suggest
             return prepared_items[0], test_item_id_for_suggest
 
-    def suggest_items(self, test_item_info: TestItemInfo) -> list[SuggestAnalysisResult]:
+    def suggest_items(self, test_item_info: TestItemInfo) -> list[Reply]:
+        """Suggest issue types for a test item based on similar historical items.
+
+        :param test_item_info: The test item to suggest issue types for
+        :return: The reply with the suggestion results sorted by probability
+        """
+        return [Reply(to_json_list(self._suggest_items(test_item_info)))]
+
+    def _suggest_items(self, test_item_info: TestItemInfo) -> list[SuggestAnalysisResult]:
         """Suggest issue types for a test item based on similar historical items.
 
         :param test_item_info: The test item to suggest issue types for
@@ -281,7 +231,7 @@ class SuggestService(AnalyzerService):
         LOGGER.info(f"Started suggesting for test item with id: {test_item_info.testItemId}")
         LOGGER.debug(f"Started suggesting items by request: {test_item_info.model_dump_json()}")
 
-        t_start = time()
+        t_start = monotonic()
         results: list[SuggestAnalysisResult] = []
         errors_found: list[str] = []
         errors_count = 0
@@ -294,13 +244,11 @@ class SuggestService(AnalyzerService):
             else:
                 LOGGER.info(f"Number of prepared logs for suggestion search: {len(request_item.logs or [])}")
                 LOGGER.debug(f"Test item search request for suggestions: {request_item.model_dump_json()}")
-                searched_res = self._query_suggested_items(test_item_info, request_item)
-                LOGGER.info(f"Found {len(searched_res[1])} items by FTS (KNN)")
-                LOGGER.debug(
-                    "Items for suggestions by FTS (KNN): " + json.dumps([hit.model_dump() for hit in searched_res[1]])
-                )
-                searched_res = self._filter_by_similarity(test_item_info, searched_res)
-                LOGGER.info(f"{len(searched_res[1])} items left after filtering by similarity")
+                found_items = self.db_access.find_similar_items_for_suggest(test_item_info, request_item)
+                LOGGER.info(f"Found {len(found_items)} items by FTS (KNN)")
+                LOGGER.debug("Items for suggestions by FTS (KNN): " + to_json_list(found_items))
+                similar_items = self._filter_by_similarity(test_item_info, request_item, found_items)
+                LOGGER.info(f"{len(similar_items)} items left after filtering by similarity")
 
                 boosting_config = self._get_config_for_boosting_suggests(test_item_info.analyzerConfig)
                 boosting_config["chosen_namespaces"] = self.namespace_finder.get_chosen_namespaces(
@@ -318,7 +266,7 @@ class SuggestService(AnalyzerService):
                 )
 
                 # Use predictor for the complete prediction workflow
-                prediction_results = predictor.predict(searched_res)
+                prediction_results = predictor.predict((request_item, similar_items))
 
             if request_item is not None and prediction_results:
                 ranked = rank_predictions(prediction_results)
@@ -333,14 +281,14 @@ class SuggestService(AnalyzerService):
                     issue_type = result.data.mrHit.source.issue_type
                     LOGGER.debug(f"Test item '{identity}' with issue type '{issue_type}' has probability {prob:.2f}")
 
-                processed_time = time() - t_start
+                processed_time = monotonic() - t_start
 
                 request_logs = request_item.logs or []
                 for pos_idx, result in enumerate(unique_results[: self.search_cfg.MaxSuggestionsNumber]):
                     score = result.probability[1]
                     if score < self.suggest_threshold:
                         continue
-                    log_match = best_log_match(result.data.mrHit)
+                    log_match = best_log_match(request_item, result.data.mrHit)
                     if log_match is None:
                         LOGGER.debug(f"Test item '{result.identity}' has no matched logs")
                         continue
@@ -362,14 +310,16 @@ class SuggestService(AnalyzerService):
                         relevantLogId=utils.extract_real_id(relevant_log.source.log_id),
                         isMergedLog=False,
                         matchScore=round(score * 100, 2),
-                        esScore=round(result.data.mrHit.score or 0.0, 2),
+                        esScore=item_match_score(request_item, result.data.mrHit.source),
                         esPosition=result.original_position,
                         modelFeatureNames=feature_names,
                         modelFeatureValues=feature_values,
                         modelInfo=";".join(result.model_info_tags),
                         resultPosition=pos_idx,
                         usedLogLines=test_item_info.analyzerConfig.numberOfLogLines,
-                        minShouldMatch=self.find_min_should_match_threshold(test_item_info.analyzerConfig),
+                        minShouldMatch=utils.find_min_should_match_threshold(
+                            test_item_info.analyzerConfig, self.search_cfg
+                        ),
                         processedTime=processed_time,
                         clusterId=test_item_info.clusterId,
                         methodName="suggestion",
@@ -383,8 +333,7 @@ class SuggestService(AnalyzerService):
             LOGGER.exception(exc)
             errors_found.append(utils.extract_exception(exc))
             errors_count += 1
-        results_to_share = [res.model_dump(exclude={"modelFeatureNames", "modelFeatureValues"}) for res in results]
-        LOGGER.debug(f"Results: {json.dumps(results_to_share)}")
-        LOGGER.info(f"Processed the test item. It took {time() - t_start:.2f} sec. Errors: {errors_count}")
+        LOGGER.debug(f"Results: {to_json_list(results, exclude={'modelFeatureNames', 'modelFeatureValues'})}")
+        LOGGER.info(f"Processed the test item. It took {monotonic() - t_start:.2f} sec. Errors: {errors_count}")
         LOGGER.info(f"Finished suggesting for test item with {len(results)} results.")
         return results

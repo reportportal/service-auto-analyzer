@@ -14,8 +14,8 @@
 
 from typing import Optional, override
 
-from app.commons.object_saving.object_saver import ObjectSaver
 from app.ml.models.defect_type_model import DefectTypeModel
+from app.storage.object_saver import ObjectSaver
 
 MODEL_TAG = "custom defect type model"
 

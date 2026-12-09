@@ -14,9 +14,9 @@
 
 import pytest
 
-from app.commons import object_saving
+from app import storage
 from app.ml.models.defect_type_model import DefectTypeModel
-from app.utils import utils
+from app.utils import file_utils
 
 WEB_DRIVER_ERROR = (
     "org.openqa.selenium.TimeoutException: Expected condition failed: waiting for visibility of "
@@ -27,13 +27,13 @@ WEB_DRIVER_ERROR = (
 
 
 @pytest.fixture(scope="session")
-def object_saver() -> object_saving.ObjectSaver:
-    model_settings = utils.read_json_file("res", "model_settings.json", to_json=True)
-    return object_saving.create_filesystem(model_settings["GLOBAL_DEFECT_TYPE_MODEL_FOLDER"])
+def object_saver() -> storage.ObjectSaver:
+    model_settings = file_utils.read_json_file("res", "model_settings.json", to_json=True)
+    return storage.create_filesystem(model_settings["GLOBAL_DEFECT_TYPE_MODEL_FOLDER"])
 
 
 @pytest.fixture(scope="session")
-def defect_type_model(object_saver: object_saving.ObjectSaver) -> DefectTypeModel:
+def defect_type_model(object_saver: storage.ObjectSaver) -> DefectTypeModel:
     model = DefectTypeModel(object_saver)
     model.load_model()
     return model

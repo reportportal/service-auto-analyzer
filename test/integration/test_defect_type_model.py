@@ -6,7 +6,8 @@ from opensearchpy import OpenSearch
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemHistoryData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
-from app.commons.os_client import OsClient, get_test_item_index_name
+from app.db.os_client import OsClient, get_test_item_index_name
+from app.db.os_db_access import OsDbAccess
 from app.ml.training.train_defect_type_model import DefectTypeModelTraining
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
 
@@ -27,7 +28,6 @@ def _make_log_data(log_id: str, log_order: int, message: str) -> LogData:
         message=message,
         message_for_clustering=message,
         message_lines=1,
-        message_words_number=2,
         message_extended=message,
         message_without_params_extended=message,
         message_without_params_and_brackets=message,
@@ -41,10 +41,8 @@ def _make_log_data(log_id: str, log_order: int, message: str) -> LogData:
         only_numbers="",
         potential_status_codes="",
         found_exceptions="",
-        found_exceptions_extended="",
         found_tests_and_methods="",
         urls="",
-        paths="",
         message_params="",
         whole_message=message,
     )
@@ -58,7 +56,7 @@ def _make_search_config():
     )
 
 
-def test_train_uses_os_client_issue_history_query() -> None:
+def test_train_uses_db_access_issue_history_query() -> None:
     search_cfg = _make_search_config()
     object_saver = mock.Mock()
     object_saver.get_folder_objects.return_value = []
@@ -92,7 +90,6 @@ def test_train_uses_os_client_issue_history_query() -> None:
     test_item = TestItemIndexData(
         test_item_id="1001",
         test_item_name="login test",
-        unique_id="uid-1001",
         test_case_hash=321,
         launch_id="10",
         launch_name="launch",
@@ -113,7 +110,7 @@ def test_train_uses_os_client_issue_history_query() -> None:
             APP_CONFIG,
             search_cfg,
             model_chooser=model_chooser,
-            os_client=os_client,
+            db_access=OsDbAccess(APP_CONFIG, search_cfg, os_client=os_client),
         )
         with mock.patch.object(
             DefectTypeModelTraining,

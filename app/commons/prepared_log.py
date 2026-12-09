@@ -41,19 +41,13 @@ class PreparedLogMessage:
     _stacktrace: Optional[str] = None
     _exception_message_urls_list: Optional[list[str]] = None
     _exception_message_urls: Optional[str] = None
-    _exception_message_no_urls: Optional[str] = None
-    _exception_message_paths: Optional[str] = None
     _exception_message_potential_status_codes: Optional[str] = None
     _exception_message_params: Optional[str] = None
     _exception_message_no_params: Optional[str] = None
     _exception_message_no_numbers: Optional[str] = None
     _exception_message_numbers: Optional[str] = None
     _exception_found: Optional[str] = None
-    _exception_found_extended: Optional[str] = None
     _test_and_methods_extended: Optional[str] = None
-    _stacktrace_paths: Optional[str] = None
-    _stacktrace_no_paths: Optional[str] = None
-    _stacktrace_no_paths_extended: Optional[str] = None
 
     def __init__(self, message: str, number_of_lines: int):
         self.original_message = message
@@ -130,20 +124,6 @@ class PreparedLogMessage:
         return self._exception_message_urls
 
     @property
-    def exception_message_no_urls(self) -> str:
-        if self._exception_message_no_urls is None:
-            self._exception_message_no_urls = text_processing.remove_urls(
-                self.exception_message, text_processing.get_unique_strings(self.exception_message_urls_list)
-            )
-        return self._exception_message_no_urls
-
-    @property
-    def exception_message_paths(self) -> str:
-        if self._exception_message_paths is None:
-            self._exception_message_paths = " ".join(text_processing.extract_paths(self.exception_message_no_urls))
-        return self._exception_message_paths
-
-    @property
     def exception_message_potential_status_codes(self) -> str:
         if self._exception_message_potential_status_codes is None:
             self._exception_message_potential_status_codes = " ".join(
@@ -180,12 +160,6 @@ class PreparedLogMessage:
         if self._exception_found is None:
             self._exception_found = " ".join(text_processing.get_found_exceptions(self.exception_message_no_numbers))
         return self._exception_found
-
-    @property
-    def exception_found_extended(self) -> str:
-        if self._exception_found_extended is None:
-            self._exception_found_extended = text_processing.enrich_found_exceptions(self.exception_found)
-        return self._exception_found_extended
 
     @property
     def test_and_methods_extended(self) -> str:

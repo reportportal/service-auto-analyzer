@@ -18,16 +18,15 @@ from unittest import mock
 import pytest
 
 from app.commons.model.db import Hit
-from app.commons.model.launch_objects import AnalyzerConf, Launch, Log, TestItem, TestItemInfo
+from app.commons.model.launch_objects import AnalyzerConf, Launch, Log, SuggestAnalysisResult, TestItem, TestItemInfo
 from app.commons.model.test_item_index import TestItemIndexData
 from app.commons.similarity_filter import SHORTENED_MESSAGE_FIELDS, UNSHORTENED_MESSAGE_FIELDS
-from app.service.auto_analyzer_service import (
-    AutoAnalyzerService,
-    choose_fields_to_filter_strict,
-    prepare_request_items_for_launch,
-)
+from app.db.db_access import DbAccess
+from app.service.analysis.boosting_handler import BoostingHandler, choose_fields_to_filter_strict
+from app.service.auto_analyzer_service import prepare_request_items_for_launch
 from app.service.suggest_service import SuggestService
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
+from test.replies import reply_models
 
 REQUEST_MESSAGE = (
     "@pytest.mark.issue(issue_id='ABC-1234', reason='some_bug', issue_type='PB')\n    def test_issue_id():\n"
@@ -109,13 +108,15 @@ def test_auto_analysis_removes_not_similar_found_items(number_of_log_lines: int)
         build_found_hit(2, [UNRELATED_MESSAGE], analyzer_config, {0: 0}),
         build_found_hit(3, [REQUEST_MESSAGE], analyzer_config, {0: 0}),
     ]
-    os_client = mock.Mock()
-    os_client.msearch_grouped.return_value = iter([hits])
-    service = AutoAnalyzerService(mock.Mock(), APP_CONFIG, DEFAULT_SEARCH_CONFIG, os_client=os_client)
+    db_access = mock.Mock(spec=DbAccess)
+    db_access.iter_analysis_candidates.return_value = iter([(0, hits)])
+    handler = BoostingHandler(mock.Mock(), APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access, mock.Mock())
 
-    results = service._query_candidates_for_launch(launch, request_items)
+    results = handler._query_candidates_for_launch(launch, request_items)
 
-    os_client.msearch_grouped.assert_called_once()
+    db_access.iter_analysis_candidates.assert_called_once_with(
+        launch, request_items, DEFAULT_SEARCH_CONFIG.AnalysisQueryBatchSize
+    )
     assert len(results) == 1
     assert get_ids(results[0][1]) == ["3"]
 
@@ -130,13 +131,18 @@ def test_auto_analysis_all_messages_should_match(all_messages_should_match: bool
         build_found_hit(2, [REQUEST_MESSAGE, UNRELATED_MESSAGE], analyzer_config, {0: 0, 1: 1}),
         build_found_hit(3, messages, analyzer_config, {0: 0, 1: 1}),
     ]
-    os_client = mock.Mock()
-    os_client.msearch_grouped.return_value = iter([hits])
-    service = AutoAnalyzerService(mock.Mock(), APP_CONFIG, DEFAULT_SEARCH_CONFIG, os_client=os_client)
+    db_access = mock.Mock(spec=DbAccess)
+    db_access.iter_analysis_candidates.return_value = iter([(0, hits)])
+    db_access.get_searched_log_indices.return_value = [0, 1]
+    handler = BoostingHandler(mock.Mock(), APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access, mock.Mock())
 
-    results = service._query_candidates_for_launch(launch, request_items)
+    results = handler._query_candidates_for_launch(launch, request_items)
 
     assert get_ids(results[0][1]) == expected_ids
+    if all_messages_should_match:
+        db_access.get_searched_log_indices.assert_called_once_with(launch, request_items[0])
+    else:
+        db_access.get_searched_log_indices.assert_not_called()
 
 
 def build_suggest_service(hits: list[Hit[TestItemIndexData]]) -> tuple[SuggestService, mock.Mock]:
@@ -149,9 +155,9 @@ def build_suggest_service(hits: list[Hit[TestItemIndexData]]) -> tuple[SuggestSe
     defect_type_model.get_model_info.return_value = ["global defect type model"]
     model_chooser = mock.Mock()
     model_chooser.choose_model.side_effect = [boosting_model, defect_type_model]
-    os_client = mock.Mock()
-    os_client.msearch_grouped.return_value = iter([hits])
-    return SuggestService(model_chooser, APP_CONFIG, DEFAULT_SEARCH_CONFIG, os_client=os_client), boosting_model
+    db_access = mock.Mock(spec=DbAccess)
+    db_access.find_similar_items_for_suggest.return_value = hits
+    return SuggestService(model_chooser, APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access=db_access), boosting_model
 
 
 def build_test_item_info(analyzer_config: AnalyzerConf) -> TestItemInfo:
@@ -172,7 +178,7 @@ def test_suggestions_are_not_made_by_not_similar_found_items(number_of_log_lines
     hits = [build_found_hit(2, [UNRELATED_MESSAGE], analyzer_config, {0: 0})]
     service, boosting_model = build_suggest_service(hits)
 
-    results = service.suggest_items(build_test_item_info(analyzer_config))
+    results = reply_models(service.suggest_items(build_test_item_info(analyzer_config)), SuggestAnalysisResult)
 
     assert results == []
     boosting_model.predict.assert_not_called()
@@ -186,9 +192,10 @@ def test_suggestions_are_made_by_similar_found_items():
     ]
     service, boosting_model = build_suggest_service(hits)
 
-    results = service.suggest_items(build_test_item_info(analyzer_config))
+    results = reply_models(service.suggest_items(build_test_item_info(analyzer_config)), SuggestAnalysisResult)
 
     boosting_model.predict.assert_called_once()
     assert len(boosting_model.predict.call_args.args[0]) == 1
     assert [result.relevantItem for result in results] == [3]
     assert [result.relevantLogId for result in results] == [30]
+    assert [result.esScore for result in results] == [79.0], "the Test Item match score, not the search score"

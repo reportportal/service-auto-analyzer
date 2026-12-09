@@ -22,7 +22,7 @@ from app.commons.model.launch_objects import RelevantItem
 from app.commons.model.ml import ModelType
 from app.commons.model.test_item_index import LogData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
-from app.commons.query_builder import extract_log_matches
+from app.db.query_builder import extract_log_matches
 from app.ml.boosting_featurizer import BoostingFeaturizer
 from app.ml.models import BoostingDecisionMaker, DefectTypeModel
 from app.ml.suggest_boosting_featurizer import SuggestBoostingFeaturizer
@@ -321,13 +321,14 @@ def extract_text_fields_for_comparison(logs: list[LogData]) -> str:
     return " ".join([message.strip() for message in (log.message or "" for log in logs) if message.strip()])
 
 
-def extract_matched_logs(hit: Hit[TestItemIndexData]) -> list[LogData]:
+def extract_matched_logs(request_item: TestItemIndexData, hit: Hit[TestItemIndexData]) -> list[LogData]:
     """Get the best matched found log for every request log matched in the found Test Item.
 
+    :param request_item: Request Test Item
     :param hit: Found Test Item hit
     :return: Found logs in the order of request logs they matched
     """
-    return [log_hits[0].source for log_hits in extract_log_matches(hit).values()]
+    return [log_hits[0].source for log_hits in extract_log_matches(request_item, hit).values()]
 
 
 class SimilarityPredictor(Predictor):
@@ -370,7 +371,7 @@ class SimilarityPredictor(Predictor):
             test_item_id = str(hit.source.test_item_id)
             if test_item_id in seen_test_items:
                 continue
-            hit_text = extract_text_fields_for_comparison(extract_matched_logs(hit))
+            hit_text = extract_text_fields_for_comparison(extract_matched_logs(request_item, hit))
             if not hit_text:
                 continue
             seen_test_items.add(test_item_id)

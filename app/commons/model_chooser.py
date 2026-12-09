@@ -18,10 +18,10 @@ from typing import Any, Optional
 
 import numpy as np
 
-from app.commons import logging, object_saving
+from app import storage
+from app.commons import logging
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.ml import ModelType
-from app.commons.object_saving.object_saver import ObjectSaver
 from app.ml.models import (
     MlModel,
     boosting_decision_maker,
@@ -29,6 +29,7 @@ from app.ml.models import (
     custom_defect_type_model,
     defect_type_model,
 )
+from app.storage.object_saver import ObjectSaver
 
 logger = logging.getLogger("analyzerApp.modelChooser")
 
@@ -59,7 +60,7 @@ class ModelChooser:
     ):
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.object_saver = object_saver or object_saving.create(self.app_config)
+        self.object_saver = object_saver or storage.create(self.app_config)
         self.global_models = self.initialize_global_models()
 
     def initialize_global_models(self) -> dict[ModelType, MlModel]:
@@ -73,7 +74,7 @@ class ModelChooser:
             ],
         ):
             if folder.strip():
-                model = GLOBAL_MODEL_MAPPING[model_type](object_saving.create_filesystem(folder))
+                model = GLOBAL_MODEL_MAPPING[model_type](storage.create_filesystem(folder))
                 model.load_model()
                 result[model_type] = model
             else:
@@ -95,9 +96,7 @@ class ModelChooser:
             folders = self.object_saver.get_folder_objects(f"{model_type.name}_model/", project_id)
             if len(folders):
                 try:
-                    model = CUSTOM_MODEL_MAPPING[model_type](
-                        object_saving.create(self.app_config, project_id, folders[0])
-                    )
+                    model = CUSTOM_MODEL_MAPPING[model_type](storage.create(self.app_config, project_id, folders[0]))
                     model.load_model()
                     logger.debug(
                         f"Using custom model of type '{model_type.name}', for project '{project_id}', "

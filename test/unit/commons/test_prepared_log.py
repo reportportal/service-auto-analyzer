@@ -13,10 +13,12 @@
 #  limitations under the License.
 
 import json
+from unittest import mock
 
 import pytest
 
 from app.commons.prepared_log import PreparedLogMessage
+from app.utils import text_processing
 from test import read_file
 
 
@@ -143,3 +145,41 @@ def test_extract_paths_synthetic(message, expected_paths):
     prepared_log._exception_message = message
 
     assert prepared_log.exception_message_paths == " ".join(expected_paths)
+
+
+OVERSIZE_URL_PARAMETER_LOG = "error_oversize_url_parameter.txt"
+
+
+@pytest.mark.timeout(10)
+def test_oversize_url_parameter_potential_status_codes():
+    """A 64 KiB + 1 URL parameter took 24 seconds in the "_code" and "_status" patterns."""
+    log = read_file("test_res/test_logs/messages", OVERSIZE_URL_PARAMETER_LOG)
+    assert PreparedLogMessage(log, -1).exception_message_potential_status_codes == "500"
+
+
+@pytest.mark.timeout(10)
+def test_oversize_url_parameter_found_exceptions():
+    """A 64 KiB + 1 URL parameter took 15 seconds per search of exception words."""
+    log = read_file("test_res/test_logs/messages", OVERSIZE_URL_PARAMETER_LOG)
+    prepared_log = PreparedLogMessage(log, -1)
+    assert prepared_log.exception_found == ""
+    assert prepared_log.exception_found_extended == ""
+
+
+@pytest.mark.timeout(2)
+def test_oversize_url_parameter_clean_message():
+    """A 64 KiB + 1 URL parameter took 3 seconds per removal of generated stacktrace lines."""
+    log = read_file("test_res/test_logs/messages", OVERSIZE_URL_PARAMETER_LOG)
+    long_value = "A" * 65537
+    assert f"value={long_value}&token=" in text_processing.remove_generated_parts(log)
+    assert "Service Unavailable" in PreparedLogMessage(log, -1).clean_message
+
+
+def test_empty_found_exceptions_are_computed_once():
+    """An empty result is cached too, otherwise every access searches the whole message again."""
+    prepared_log = PreparedLogMessage("Then status 500\nstatus code was: 400, expected: 500", -1)
+    with mock.patch.object(text_processing, "get_found_exceptions", return_value="") as get_found_exceptions:
+        assert prepared_log.exception_found == ""
+        assert prepared_log.exception_found_extended == ""
+        assert prepared_log.exception_found == ""
+    get_found_exceptions.assert_called_once()

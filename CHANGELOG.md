@@ -1,6 +1,10 @@
 # Changelog
 ## [Unreleased]
 ### Fixed
+- Several catastrophic backtracking issues in data preparation RegExes, by @HardNorth
+
+## [5.15.6]
+### Fixed
 - `Boto3Client.get_folder_objects` now returns items exactly on the same depth as requested folder (not recursive), by @HardNorth
 ### Changed
 - `nltk` updated to `3.10.3` to address vulnerabilities, by @HardNorth

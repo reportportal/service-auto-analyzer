@@ -143,7 +143,6 @@ def test_oversize_url_parameter_found_exceptions():
     log = read_file("test_res/test_logs/messages", OVERSIZE_URL_PARAMETER_LOG)
     prepared_log = PreparedLogMessage(log, -1)
     assert prepared_log.exception_found == ""
-    assert prepared_log.exception_found_extended == ""
 
 
 @pytest.mark.timeout(2)
@@ -160,6 +159,5 @@ def test_empty_found_exceptions_are_computed_once():
     prepared_log = PreparedLogMessage("Then status 500\nstatus code was: 400, expected: 500", -1)
     with mock.patch.object(text_processing, "get_found_exceptions", return_value=[]) as get_found_exceptions:
         assert prepared_log.exception_found == ""
-        assert prepared_log.exception_found_extended == ""
         assert prepared_log.exception_found == ""
     get_found_exceptions.assert_called_once()

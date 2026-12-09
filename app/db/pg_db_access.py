@@ -116,7 +116,6 @@ from app.db.pg_query_builder import (
     build_time_decay,
     calculate_min_should_match,
     contains_status_codes,
-    get_bm25_term_weight,
     is_not_blank,
     parse_term_clauses,
     same_status_codes,
@@ -177,10 +176,6 @@ from app.utils import text_processing
 from app.utils.date_utils import is_date_only, parse_datetime
 
 LOGGER = logging.getLogger("analyzerApp.pgDbAccess")
-
-TERM_COUNT_TTL_SECONDS = 300.0
-"""How long the numbers of Test Items with boosted field values are reused, as OpenSearch statistics they change
-slowly and only shift scores a little."""
 
 MAX_STATEMENT_PARAMETERS = 30_000
 """Maximum number of bound parameters in one statement, asyncpg allows 32767."""
@@ -664,7 +659,6 @@ class PgDbAccess(DbAccess):
         self.suggest_query_builder = SuggestQueryBuilder(self.search_cfg)
         self.error_hash_query_builder = ErrorHashQueryBuilder(self.search_cfg)
         self._engine = engine
-        self._term_counts: dict[tuple[Any, ...], tuple[float, int]] = {}
 
     async def _get_engine(self) -> AsyncEngine:
         """Get the engine, the shared one is created with the schema on the first use."""
@@ -1690,52 +1684,6 @@ class PgDbAccess(DbAccess):
 
     # Similar Test Item searches
 
-    async def _count_cached(self, connection: AsyncConnection, key: tuple[Any, ...], query: AnySelect) -> int:
-        cached = self._term_counts.get(key)
-        now = monotonic()
-        if cached is not None and now - cached[0] < TERM_COUNT_TTL_SECONDS:
-            return cached[1]
-        count = int((await connection.execute(query)).scalar_one())
-        self._term_counts[key] = (now, count)
-        return count
-
-    async def _count_term(
-        self, connection: AsyncConnection, project_id: int, field: str, value: Any
-    ) -> tuple[int, int]:
-        """Count the Test Items of the project with a field value and with the field, reused for a while.
-
-        The number with the field is counted once per field, the number with a value uses the index of the field.
-
-        :param connection: Connection
-        :param project_id: The project identifier
-        :param field: Test Item field
-        :param value: The value
-        :return: The numbers of Test Items with the value and with any value of the field
-        """
-        column = ITEM_TABLE.c[field]
-        in_project = ITEM_TABLE.c.project_id == project_id
-        doc_count = await self._count_cached(
-            connection, (project_id, field, str(value)), select(func.count()).where(in_project, column == value)
-        )
-        total = await self._count_cached(connection, (project_id, field), select(func.count(column)).where(in_project))
-        return doc_count, total
-
-    async def _weigh_boosts(
-        self, connection: AsyncConnection, project_id: int, constraints: TermConstraints
-    ) -> TermConstraints:
-        """Weigh boosts of field values by their rarity, as OpenSearch scores `term` clauses with BM25.
-
-        :param connection: Connection
-        :param project_id: The project identifier
-        :param constraints: Constraints with the boosts of the clauses
-        :return: Constraints with the weighed boosts
-        """
-        boosts = []
-        for boost in constraints.boosts:
-            doc_count, total = await self._count_term(connection, project_id, boost.field, boost.value)
-            boosts.append(TermBoost(boost.field, boost.value, boost.boost * get_bm25_term_weight(doc_count, total)))
-        return TermConstraints(constraints.conditions, tuple(boosts))
-
     async def _prepare_item_searches(
         self,
         connection: AsyncConnection,
@@ -1784,17 +1732,10 @@ class PgDbAccess(DbAccess):
         term_queries = iter(await self._build_term_queries(connection, project_id, term_requests))
 
         searches: list[Optional[ItemSearch]] = []
-        weighed_constraints: dict[int, TermConstraints] = {}
         for (request_item, options), selection in zip(requests, selections):
             if selection is None:
                 searches.append(None)
                 continue
-            constraints = weighed_constraints.get(id(options))
-            if constraints is None:
-                constraints = await self._weigh_boosts(
-                    connection, project_id, parse_term_clauses(options.constraints, ITEM_TABLE)
-                )
-                weighed_constraints[id(options)] = constraints
             message_field, logs = selection
             clauses = []
             for log_index, log in logs:
@@ -1820,7 +1761,7 @@ class PgDbAccess(DbAccess):
                     filter_status_codes=options.builder.filter_by_status_codes,
                     filter_no_defect=options.filter_no_defect,
                     exclude_issue_type=options.exclude_issue_type,
-                    constraints=constraints,
+                    constraints=parse_term_clauses(options.constraints, ITEM_TABLE),
                     size=options.size,
                     origin=parse_datetime(request_item.start_time),
                 )

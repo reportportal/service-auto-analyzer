@@ -10,6 +10,7 @@
 - `ANALYZER_WORKERS=0` or `ANALYZER_TRAIN_WORKERS=0` stops consuming the queue, so two instances can split the `all` and `train` queues between them, by @HardNorth
 - `DATASTORE_PATH` config parameter for the `filesystem` datastore type, the same as in other ReportPortal services, by @HardNorth
 - PostgreSQL storage of indexed Test Items as an alternative to OpenSearch, switched with the `RP_DB_TYPE` config parameter and configured with the same `RP_DB_HOST`, `RP_DB_PORT`, `RP_DB_USER`, `RP_DB_PASS` and `RP_DB_NAME` parameters as ReportPortal API service: the analyzer creates its own schema (`RP_DB_SCHEMA`, `analyzer` by default) with tables shared by all projects, and searches them with PostgreSQL full-text search, by @HardNorth
+- `ES_BOOST_MA` defaults to `4.0` with PostgreSQL: it stays below the same test case boost, as the OpenSearch BM25 score of the manual analysis boost does when most Test Items are analyzed manually, by @HardNorth
 ### Changed
 - Auto-analysis runs as a chain of handlers, each of which analyzes the Test Items it can and passes the rest on, by @HardNorth
 - AMQP message processing moved to an asyncio coordinator on `aio-pika`: a hung task restarts only the worker which runs it, by @HardNorth

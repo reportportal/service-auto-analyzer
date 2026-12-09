@@ -336,6 +336,12 @@ def build_app_config() -> ApplicationConfig:
     )
 
 
+DEFAULT_BOOST_MA = {DbType.OPENSEARCH: "10.0", DbType.POSTGRESQL: "4.0"}
+"""Default boost of manually analyzed Test Items per database. It must stay below the same test case boost, or other
+tests analyzed manually, found by generic errors, win over the same test. OpenSearch BM25 scales the boost down when
+most Test Items are analyzed manually, PostgreSQL adds it as it is."""
+
+
 def build_search_config() -> SearchConfig:
     """Read the search configuration from environment variables.
 
@@ -345,7 +351,7 @@ def build_search_config() -> SearchConfig:
     return SearchConfig(
         MinShouldMatch=os.getenv("ES_MIN_SHOULD_MATCH", "80%"),
         BoostAA=float(os.getenv("ES_BOOST_AA", "0.0")),
-        BoostMA=float(os.getenv("ES_BOOST_MA", "10.0")),
+        BoostMA=float(os.getenv("ES_BOOST_MA", DEFAULT_BOOST_MA[read_db_type()])),
         BoostLaunch=float(os.getenv("ES_BOOST_LAUNCH", "4.0")),
         BoostTestCaseHash=float(os.getenv("ES_BOOST_TEST_CASE_HASH", "8.0")),
         MaxQueryTerms=int(os.getenv("ES_MAX_QUERY_TERMS", "50")),

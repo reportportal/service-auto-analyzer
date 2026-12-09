@@ -126,22 +126,10 @@ def get_idf(doc_count: int, total: int) -> float:
 
 
 BM25_K1 = 1.2
-"""Term frequency saturation of the BM25 similarity of OpenSearch."""
+"""Term frequency saturation of BM25, as OpenSearch uses it: test names are scored with it."""
 
 BM25_B = 0.75
-"""Length normalization of the BM25 similarity of OpenSearch."""
-
-
-def get_bm25_term_weight(doc_count: int, total: int) -> float:
-    """Get the BM25 weight of a `term` query on a keyword or boolean field, as OpenSearch scores it: the inverse
-    document frequency times the term frequency part of a single value field, `1 / (1 + k1)`.
-
-    :param doc_count: Number of documents with the value
-    :param total: Number of documents with the field
-    :return: The weight, the boost of the clause is multiplied by it
-    """
-    idf = math.log(1 + (max(total, doc_count) - doc_count + 0.5) / (doc_count + 0.5))
-    return idf / (1 + BM25_K1)
+"""Length normalization of BM25, as OpenSearch uses it: longer test names weigh less."""
 
 
 def select_query_terms(

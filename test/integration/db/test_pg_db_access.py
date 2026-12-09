@@ -715,24 +715,6 @@ async def test_find_similar_items_for_training(db: PgDbAccess):
     assert [sorted(hit.source.test_item_id for hit in hits) for hits in analysis] == [["pb"], []]
 
 
-async def test_common_boosted_values_weigh_less_than_rare_ones(db: PgDbAccess):
-    # Most Test Items are analyzed manually, so the boost of manual analysis weighs little, as in OpenSearch BM25,
-    # and the same test case wins over a manually analyzed Test Item of another test
-    fillers = [make_item(f"filler{i}", [make_log(f"f{i}", "zulu yankee xray")]) for i in range(8)]
-    await db.index_test_items(
-        PROJECT_ID,
-        [
-            *fillers,
-            make_item("same_test", [make_log("1", terms(5))], test_case_hash=7, is_auto_analyzed=True),
-            make_item("other_test", [make_log("2", terms(5))], test_case_hash=8),
-        ],
-    )
-
-    item = request_item(make_log("r", terms(5)), test_case_hash=7)
-
-    assert await analysis_ids(db, make_launch(), item) == ["same_test", "other_test"]
-
-
 # Clustering
 
 

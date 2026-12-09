@@ -508,6 +508,24 @@ def test_db_variables(db_environment: pytest.MonkeyPatch):
     assert app_config.dbSchema == "aa"
 
 
+@pytest.mark.parametrize("db_type, boost", [(None, 10.0), ("opensearch", 10.0), ("postgresql", 4.0)])
+def test_manual_analysis_boost_default_depends_on_db_type(
+    db_environment: pytest.MonkeyPatch, db_type: str | None, boost: float
+):
+    db_environment.delenv("ES_BOOST_MA", raising=False)
+    if db_type:
+        db_environment.setenv("RP_DB_TYPE", db_type)
+
+    assert main.build_search_config().BoostMA == boost
+
+
+def test_manual_analysis_boost_variable_wins_over_db_type_default(db_environment: pytest.MonkeyPatch):
+    db_environment.setenv("RP_DB_TYPE", "postgresql")
+    db_environment.setenv("ES_BOOST_MA", "7.5")
+
+    assert main.build_search_config().BoostMA == 7.5
+
+
 def test_db_type_unsupported(db_environment: pytest.MonkeyPatch):
     db_environment.setenv("RP_DB_TYPE", "mysql")
 

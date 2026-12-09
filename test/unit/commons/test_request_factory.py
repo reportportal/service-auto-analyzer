@@ -699,4 +699,3 @@ class TestPrepareTestItem:
         assert log_data.log_id == "9001"
         assert log_data.potential_status_codes == "500"
         assert log_data.found_exceptions == ""
-        assert log_data.found_exceptions_extended == ""

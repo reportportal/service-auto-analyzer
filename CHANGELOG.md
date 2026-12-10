@@ -1,5 +1,7 @@
 # Changelog
 ## [Unreleased]
+
+## [5.15.7]
 ### Fixed
 - Several catastrophic backtracking issues in data preparation RegExes, by @HardNorth
 

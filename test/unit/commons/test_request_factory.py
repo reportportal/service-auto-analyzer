@@ -14,8 +14,11 @@
 
 """Unit tests for request_factory module."""
 
+import pytest
+
 from app.commons.model.launch_objects import AnalyzerConf, Launch, Log, TestItem
 from app.commons.request_factory import prepare_test_items
+from test import read_file
 
 
 class TestPrepareTestItem:
@@ -533,3 +536,44 @@ class TestPrepareTestItem:
         assert result.log_count == 1
         assert len(result.logs) == 1
         assert result.logs[0].log_id == "8002"
+
+    @pytest.mark.timeout(10)
+    def test_prepare_test_item_oversize_url_parameter(self):
+        """A log with a 64 KiB + 1 URL parameter is prepared in linear time.
+
+        Logs of boundary tests, which send oversize request parameters, took about a minute each to prepare because of
+        quadratic regular expressions, so analysis and indexing workers hung on such launches.
+        """
+        # Arrange
+        message = read_file("test_res/test_logs/messages", "error_oversize_url_parameter.txt")
+        log = Log(logId=9001, logLevel=40000, logTime=[2026, 12, 2, 21, 51, 20, 0], message=message)
+        test_item = TestItem(
+            testItemId=99999,
+            testItemName="oversize value request boundary",
+            uniqueId="auto:oversize",
+            testCaseHash=999,
+            isAutoAnalyzed=False,
+            issueType="ti001",
+            startTime=[2026, 12, 2, 21, 51, 20, 0],
+            logs=[log],
+        )
+        launch = Launch(
+            launchId=2000,
+            project=20,
+            launchName="boundary_launch",
+            launchNumber=1,
+            launchStartTime=[2026, 12, 2, 21, 27, 10, 0],
+            analyzerConfig=AnalyzerConf(numberOfLogLines=-1),
+            testItems=[test_item],
+        )
+
+        # Act
+        result = prepare_test_items(launch)
+
+        # Assert
+        assert len(result) == 1
+        assert result[0].log_count == 1
+        log_data = result[0].logs[0]
+        assert log_data.log_id == "9001"
+        assert log_data.potential_status_codes == "500"
+        assert log_data.found_exceptions == ""

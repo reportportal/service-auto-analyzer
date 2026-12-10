@@ -1,6 +1,8 @@
 # Changelog
 
 ## [Unreleased]
+
+## [6.0.1]
 ### Fixed
 - Several catastrophic backtracking issues in data preparation RegExes, by @HardNorth
 

@@ -152,13 +152,18 @@ def is_starting_message_pattern(text):
     return False
 
 
+FOUND_EXCEPTION_PATTERNS = [
+    re.compile(rf"\S{{3}}{key_word}(?:\s|$)") for key_word in ["error", "exception", "failure"]
+]
+
+
 def get_found_exceptions(text: str, to_lower: bool = False) -> str:
     """Extract exception and errors from logs"""
     unique_exceptions = set()
     found_exceptions = []
     for word in split_words(text, to_lower=to_lower):
-        for key_word in ["error", "exception", "failure"]:
-            if re.search(r"\S{3,}%s(\s|$)" % key_word, word.lower()) is not None:
+        for pattern in FOUND_EXCEPTION_PATTERNS:
+            if pattern.search(word.lower()) is not None:
                 if word not in unique_exceptions:
                     found_exceptions.append(word)
                     unique_exceptions.add(word)
@@ -265,9 +270,9 @@ def clean_special_chars(text: str) -> str:
 # Mute Sonar's "Group parts of the regex together to make the intended operator precedence explicit." which is invalid
 STATUS_CODES_PATTERNS = [
     re.compile(r"\bcode[^\w.]+(\d+)\D*(\d*)|\bcode[^\w.]+(\d*)$", flags=re.IGNORECASE),  # NOSONAR
-    re.compile(r"\w+_code[^\w.]+(\d+)\D*(\d*)|\w+_code[^\w.]+(\d*)$", flags=re.IGNORECASE),  # NOSONAR
+    re.compile(r"\w_code[^\w.]+(\d+)\D*(\d*)|\w_code[^\w.]+(\d*)$", flags=re.IGNORECASE),  # NOSONAR
     re.compile(r"\bstatus[^\w.]+(\d+)\D*(\d*)|\bstatus[^\w.]+(\d*)$", flags=re.IGNORECASE),  # NOSONAR
-    re.compile(r"\w+_status[^\w.]+(\d+)\D*(\d*)|\w+_status[^\w.]+(\d*)$", flags=re.IGNORECASE),  # NOSONAR
+    re.compile(r"\w_status[^\w.]+(\d+)\D*(\d*)|\w_status[^\w.]+(\d*)$", flags=re.IGNORECASE),  # NOSONAR
 ]
 
 
@@ -632,7 +637,7 @@ INNER_CLASS_EXTERNAL_PATTERN = re.compile(r"\b((?:[a-zA-Z0-9_-]+/|\\)+)([a-zA-Z0
 INNER_CLASS_INTERNAL_PATTERN = re.compile(r"(?<=[.$])([a-zA-Z0-9_-]+)\$(?=[a-zA-Z0-9_-]+[.$(@])")
 GENERATED_LINE_PATTERN = re.compile(
     (
-        r"\s*(?:at\s*)?(?:[a-zA-Z0-9_-]+\.)+(?:[a-zA-Z0-9_-]+\$\$)+[0-9a-f]+\."
+        r"\s*(?:at\s*)?(?<![a-zA-Z0-9_-])(?:[a-zA-Z0-9_-]+\.)+(?:[a-zA-Z0-9_-]+\$\$)+[0-9a-f]+\."
         r"(?:[a-zA-Z0-9_-]+\$|\.)*[a-zA-Z0-9_-]+\(<generated>\).*"
     )
 )

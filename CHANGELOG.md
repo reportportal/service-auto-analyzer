@@ -1,6 +1,10 @@
 # Changelog
 
 ## [Unreleased]
+### Fixed
+- Several catastrophic backtracking issues in data preparation RegExes, by @HardNorth
+
+## [6.0.0]
 ### Added
 - `ANALYZER_QUERY_TERMS_BUDGET` config parameter to limit the number of message terms in one Test Item query, by @HardNorth
 - OpenDAL datastore client with `s3-compatible`, `aws-s3`, `azure` and `gcs` datastore types, compatible with ReportPortal API service configuration, by @HardNorth
@@ -19,6 +23,10 @@
 - The indexing log message reported the number of indexed Test Items as seconds, by @HardNorth
 - With `DISABLE_TRAIN=true` the `train` queue had no consumer and could grow forever, now its messages are discarded, by @HardNorth
 - [Issue #279](https://github.com/reportportal/service-auto-analyzer/issues/279): Health check and read-only index recovery now use the OpenSearch client and honor `ES_VERIFY_CERTS`, `ES_CA_CERT`, `ES_CLIENT_CERT` and `ES_CLIENT_KEY`, by @HardNorth
+
+## [5.15.7]
+### Fixed
+- Several catastrophic backtracking issues in data preparation RegExes, by @HardNorth
 
 ## [5.15.6]
 ### Fixed

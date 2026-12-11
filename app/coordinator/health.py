@@ -177,6 +177,7 @@ class DbHealth:
 async def cors_middleware(request: web.Request, handler: Handler) -> web.StreamResponse:
     """Allow any origin to read the endpoint, as the previous Flask app did."""
     response = await handler(request)
+    # We don't know were our application will be deployed, but it's safe to read our output, since no private data here
     response.headers["Access-Control-Allow-Origin"] = "*"
     return response
 

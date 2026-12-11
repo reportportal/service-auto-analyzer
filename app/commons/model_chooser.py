@@ -14,7 +14,7 @@
 
 import hashlib
 import os
-from typing import Any, Optional
+from typing import Any, Final, Optional
 
 import numpy as np
 
@@ -34,6 +34,7 @@ from app.storage.object_saver import ObjectSaver
 logger = logging.getLogger("analyzerApp.modelChooser")
 
 DEFAULT_RANDOM_SEED = 1337
+HASH_BYTE_ORDER: Final = "big"
 
 CUSTOM_MODEL_MAPPING = {
     ModelType.defect_type: custom_defect_type_model.CustomDefectTypeModel,
@@ -70,9 +71,11 @@ class ModelChooser:
         :param model_type: The model type
         :return: The global model
         """
-        if self._global_models is None:
-            self._global_models = await self.initialize_global_models()
-        return self._global_models[model_type]
+        global_models = self._global_models
+        if global_models is None:
+            global_models = await self.initialize_global_models()
+            self._global_models = global_models
+        return global_models[model_type]
 
     async def initialize_global_models(self) -> dict[ModelType, MlModel]:
         result = {}
@@ -102,7 +105,7 @@ class ModelChooser:
     ) -> MlModel:
         use_for_hash = str(hash_source if hash_source is not None else project_id).encode("utf-8")
         hash_code = hashlib.md5(use_for_hash, usedforsecurity=False).digest()
-        test_value = int.from_bytes(hash_code) % 100
+        test_value = int.from_bytes(hash_code, HASH_BYTE_ORDER) % 100
         if test_value <= int(custom_model_prob * 100):
             folders = await self.object_saver.get_folder_objects(f"{model_type.name}_model/", project_id)
             if len(folders):

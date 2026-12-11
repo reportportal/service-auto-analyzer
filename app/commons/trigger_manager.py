@@ -39,8 +39,8 @@ class TriggerManager:
     """Triggers of model trainings, and the trainings themselves, which are created on the first use: they load the
     baseline models."""
 
-    object_saver: ObjectSaver
-    triggers: dict[ModelType, RetrainingTriggering]
+    _object_saver: ObjectSaver
+    _triggers: dict[ModelType, RetrainingTriggering]
     _trainings: dict[ModelType, Any]
     _model_chooser: ModelChooser
     _app_config: ApplicationConfig
@@ -56,21 +56,21 @@ class TriggerManager:
         object_saver: Optional[ObjectSaver] = None,
         db_access: Optional[DbAccess] = None,
     ):
-        self.object_saver = object_saver or ObjectSaver(app_config)
+        self._object_saver = object_saver or ObjectSaver(app_config)
         self._model_chooser = model_chooser
         self._app_config = app_config
         self._search_cfg = search_cfg
         self._db_access = db_access
-        self.triggers = {
+        self._triggers = {
             model_type: RetrainingTriggering(
-                self.object_saver, name, start_number=start_number, accumulated_difference=accumulated_difference
+                self._object_saver, name, start_number=start_number, accumulated_difference=accumulated_difference
             )
             for model_type, (name, start_number, accumulated_difference) in TRIGGER_SETTINGS.items()
         }
         self._trainings = {}
 
     def does_trigger_exist(self, model: ModelType) -> bool:
-        return model in self.triggers
+        return model in self._triggers
 
     async def _create_training(self, model: ModelType) -> Any:
         if model is ModelType.defect_type:
@@ -91,8 +91,8 @@ class TriggerManager:
         if training is None:
             training = await self._create_training(model)
             self._trainings[model] = training
-        return self.triggers[model], training
+        return self._triggers[model], training
 
     async def delete_triggers(self, project_id: int) -> None:
-        for trigger in self.triggers.values():
+        for trigger in self._triggers.values():
             await trigger.remove_triggering_info(project_id)

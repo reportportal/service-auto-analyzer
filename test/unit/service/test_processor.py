@@ -81,7 +81,7 @@ async def test_services_share_one_db_access(processor: ServiceProcessor) -> None
 
     retraining = processor._routing_config["train_models"]["handler"].__self__
     for trigger_manager in (retraining.trigger_manager, processor.clean_index_service.trigger_manager):
-        for model_type in trigger_manager.triggers:
+        for model_type in trigger_manager._triggers:
             _, training = await trigger_manager.get_trigger_info(model_type)
             assert training.db_access is processor.db_access
 

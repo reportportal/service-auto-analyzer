@@ -107,7 +107,7 @@ def test_send_failure_reports_the_worker_lost_with_its_task():
     assert slot.item is task  # The coordinator takes the task from the slot to retry it
 
 
-async def test_inline_pool_runs_all_tasks_on_one_loop_of_its_own(monkeypatch):
+async def test_inline_pool_runs_all_tasks_on_the_coordinator_loop(monkeypatch):
     async def loop_id(_: Any) -> list[Reply]:
         return [Reply(str(id(asyncio.get_running_loop())))]
 
@@ -132,5 +132,4 @@ async def test_inline_pool_runs_all_tasks_on_one_loop_of_its_own(monkeypatch):
 
     assert [result.number for result in results] == [1, 2]
     loop_ids = {reply.payload for result in results for reply in result.result or []}
-    assert len(loop_ids) == 1
-    assert loop_ids != {str(id(asyncio.get_running_loop()))}
+    assert loop_ids == {str(id(asyncio.get_running_loop()))}

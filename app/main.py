@@ -391,7 +391,7 @@ def only_train(request: str) -> bool:
 def create_pool(
     app_config: ApplicationConfig, search_config: SearchConfig, services: list[str], workers: int, name: str
 ) -> TaskPool:
-    """Create the workers of a coordinator: processes, or one thread in debug mode."""
+    """Create the workers of a coordinator: processes, or the event loop in debug mode."""
     if app_config.debugMode:
         return InlinePool(app_config, search_config, set(services))
     return WorkerPool.of_workers(app_config, search_config, set(services), workers, name)
@@ -507,7 +507,7 @@ def main() -> None:
         logger.error("Nothing to consume: both ANALYZER_WORKERS and ANALYZER_TRAIN_WORKERS are 0.")
         exit(1)
     if app_config.debugMode:
-        logger.warning("The application is running in DEBUG mode, processing will run in a thread.")
+        logger.warning("The application is running in DEBUG mode, processing will run on the event loop.")
     else:
         logger.info(
             "The application is running in PRODUCTION mode. "

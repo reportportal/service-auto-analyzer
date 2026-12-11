@@ -15,12 +15,10 @@
 """Pools of workers which run tasks for the coordinator, one task per worker at a time."""
 
 import asyncio
-import contextvars
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
-from typing import Any, Awaitable, Callable, Optional, Protocol, TypeVar
+from typing import Any, Callable, Optional, Protocol
 
 from app.commons import logging
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
@@ -28,8 +26,6 @@ from app.commons.model.processing import ProcessingItem, ProcessingResult
 from app.commons.processing import RealProcessor, Worker
 
 LOGGER = logging.getLogger("analyzerApp.coordinator.pool")
-
-T = TypeVar("T")
 
 
 @dataclass
@@ -262,56 +258,11 @@ class WorkerPool(TaskPool):
         await asyncio.gather(*(stop(slot) for slot in self._slots))
 
 
-class LoopThread:
-    """A thread with its own event loop, which runs coroutines one at a time.
-
-    Database and storage clients are bound to the loop they were created on, so the services of the debug mode must
-    always run on the same loop, and not on the loop of the coordinator, which CPU-heavy tasks would block.
-    """
-
-    _executor: ThreadPoolExecutor
-    _runner: Optional[asyncio.Runner]
-
-    def __init__(self, name: str) -> None:
-        self._runner = None
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=name, initializer=self._open)
-
-    def _open(self) -> None:
-        self._runner = asyncio.Runner()
-
-    def _run_in_thread(self, coroutine_function: Callable[[], Awaitable[T]]) -> T:
-        runner = self._runner
-        if runner is None:
-            raise RuntimeError("The loop thread is closed")
-
-        async def run() -> T:
-            return await coroutine_function()
-
-        return runner.run(run(), context=contextvars.copy_context())
-
-    async def run(self, coroutine_function: Callable[[], Awaitable[T]]) -> T:
-        """Run a coroutine on the loop of the thread and wait for its result.
-
-        :param coroutine_function: Function which creates the coroutine, it's called in the thread
-        :return: The result of the coroutine
-        """
-        return await asyncio.get_running_loop().run_in_executor(
-            self._executor, self._run_in_thread, coroutine_function
-        )
-
-    def _close_in_thread(self) -> None:
-        if self._runner is not None:
-            self._runner.close()
-            self._runner = None
-
-    async def close(self) -> None:
-        """Close the loop of the thread and stop the thread."""
-        await asyncio.get_running_loop().run_in_executor(self._executor, self._close_in_thread)
-        self._executor.shutdown(wait=True)
-
-
 class InlinePool(TaskPool):
-    """One worker thread in the coordinator process, for debugging. A running task can't be stopped."""
+    """One worker on the event loop of the coordinator, for debugging. A running task can't be stopped.
+
+    CPU work of a task blocks the loop, so the health endpoint and AMQP heartbeats wait for it; awaited I/O doesn't.
+    """
 
     _app_config: ApplicationConfig
     _search_config: SearchConfig
@@ -320,7 +271,6 @@ class InlinePool(TaskPool):
     _processor: Any
     _on_result: ResultCallback
     _tasks: set[asyncio.Task[None]]
-    _thread: LoopThread
 
     def __init__(self, app_config: ApplicationConfig, search_config: SearchConfig, init_services: set[str]) -> None:
         self._app_config = app_config
@@ -330,7 +280,6 @@ class InlinePool(TaskPool):
         self._processor = None
         self._on_result = _ignore_result
         self._tasks = set()
-        self._thread = LoopThread("inline-worker")
 
     @property
     def slots(self) -> list[WorkerSlot]:
@@ -347,14 +296,12 @@ class InlinePool(TaskPool):
         # Imported here: the services pull in the ML libraries, which only the debug mode loads into this process
         from app.service.processor import ServiceProcessor
 
-        self._processor = await self._thread.run(
-            lambda: ServiceProcessor.create(
-                self._app_config, self._search_config, services_to_init=self._init_services
-            )
+        self._processor = await ServiceProcessor.create(
+            self._app_config, self._search_config, services_to_init=self._init_services
         )
 
     async def _run(self, slot: WorkerSlot, item: ProcessingItem) -> None:
-        result = await self._thread.run(lambda: Worker.process(item, self._processor))
+        result = await Worker.process(item, self._processor)
         self._on_result(slot, result)
 
     def has_idle(self) -> bool:
@@ -381,7 +328,6 @@ class InlinePool(TaskPool):
         if processor is not None:
             self._processor = None
             try:
-                await self._thread.run(processor.aclose)
+                await processor.aclose()
             except Exception as exc:
                 LOGGER.exception("Failed to close processor resources", exc_info=exc)
-        await self._thread.close()

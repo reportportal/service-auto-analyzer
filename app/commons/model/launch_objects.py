@@ -148,10 +148,10 @@ class SearchConfig(BaseModel):
     BoostModelFolder: str = ""
     SuggestBoostModelFolder: str = ""
     GlobalDefectTypeModelFolder: str = ""
-    SuggestBoostModelFeatures: str = ""
-    AutoBoostModelFeatures: str = ""
-    SuggestBoostModelMonotonousFeatures: str = ""
-    AutoBoostModelMonotonousFeatures: str = ""
+    SuggestBoostModelFeatures: str = ""  # Overrides model ones if set
+    AutoBoostModelFeatures: str = ""  # Overrides model ones if set
+    SuggestBoostModelMonotonousFeatures: str = ""  # Overrides model ones if set
+    AutoBoostModelMonotonousFeatures: str = ""  # Overrides model ones if set
     MaxSuggestionsNumber: int = 3
     MaxAutoAnalysisItemsToProcess: int = 4000
     # Queries per msearch request. Each in-flight query holds its whole response in memory

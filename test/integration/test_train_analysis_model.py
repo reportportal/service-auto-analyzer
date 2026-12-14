@@ -6,7 +6,6 @@ from app.commons.model.db import Hit
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemHistoryData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
-from app.db.db_access import DbAccess
 from app.db.os_client import OsClient
 from app.db.os_db_access import OsDbAccess
 from app.db.query_builder import get_log_inner_hits_name
@@ -194,7 +193,7 @@ async def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> 
         side_effect=lambda _p, bodies, _hit_type: async_iter([similar_hits] * (len(bodies) // 2))
     )
 
-    training = await AnalysisModelTraining.create(
+    training = AnalysisModelTraining(
         APP_CONFIG,
         search_cfg,
         model_type,
@@ -211,8 +210,13 @@ async def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> 
         ) as train_mock:
             _, train_log_info = await training.train(TrainInfo(model_type=model_type, project=123))
 
-    # The baseline model to compare with, then the defect type model to build features with
-    assert choose_model_mock.call_args_list == [mock.call(123, model_type), mock.call(123, ModelType.defect_type)]
+    # The baseline model to compare with, the global model to take features from, the defect type model to build
+    # features with
+    assert choose_model_mock.call_args_list == [
+        mock.call(123, model_type, custom_model_prob=1.0),
+        mock.call(123, model_type, custom_model_prob=0.0),
+        mock.call(123, ModelType.defect_type),
+    ]
     training.namespace_finder.get_chosen_namespaces.assert_awaited_once_with(123)
     os_client.search.assert_called_once()
     assert os_client.search.call_args_list[0][0][0] == 123
@@ -232,34 +236,19 @@ async def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> 
     assert {"term": {"test_item_id": "1001"}} in item_query["must_not"]
 
     train_mock.assert_called_once()
-    _, train_data, labels = train_mock.call_args[0]
-    # The project has no custom model, so the new model is compared with the global one
-    assert train_mock.call_args.kwargs["baseline_model"].is_custom is False
+    new_model, train_data, labels = train_mock.call_args[0]
+    # The project has no custom model, so the new model is compared with the global one and takes its features
+    baseline_model = train_mock.call_args.kwargs["baseline_model"]
+    assert baseline_model.is_custom is False
+    assert new_model.feature_ids == baseline_model.feature_ids
     assert train_log_info[METRIC]["baseline_model"] == [f"{model_type.name}_model_2026-10-01"]
     # Every Test Item gives one positive and two negative rows, one row per found Test Item
     assert len(labels) == 12
     assert sum(labels) == 4
     assert len(train_data) == 12
     for row in train_data:
-        assert len(row) == len(training.features)
+        assert len(row) == len(new_model.feature_ids)
         assert all(isinstance(value, float) and 0.0 <= value <= 1.0 for value in row)
-
-
-async def test_unsupported_configured_features_are_excluded() -> None:
-    search_cfg = DEFAULT_SEARCH_CONFIG.model_copy(
-        update={"SuggestBoostModelFeatures": "40-45", "SuggestBoostModelMonotonousFeatures": "40,43,44"}
-    )
-    training = await AnalysisModelTraining.create(
-        APP_CONFIG,
-        search_cfg,
-        ModelType.suggestion,
-        ModelChooser(APP_CONFIG, search_cfg, object_saver=mock.AsyncMock()),
-        db_access=mock.Mock(spec=DbAccess),
-    )
-
-    assert training.global_model is None
-    assert training.features == [40, 41, 42]
-    assert training.monotonous_features == [40]
 
 
 def _make_item(test_item_id: str, issue_type: str, message: str) -> TestItemIndexData:
@@ -289,7 +278,7 @@ async def test_similar_items_are_searched_in_batches_with_second_round_for_negat
     object_saver.get_folder_objects.return_value = []
     model_chooser = ModelChooser(APP_CONFIG, search_cfg, object_saver=object_saver)
     os_client = OsClient(APP_CONFIG, os_client=mock.Mock())
-    training = await AnalysisModelTraining.create(
+    training = AnalysisModelTraining(
         APP_CONFIG,
         search_cfg,
         ModelType.auto_analysis,

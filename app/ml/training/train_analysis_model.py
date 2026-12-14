@@ -473,13 +473,11 @@ class AnalysisModelTraining:
     model_class: Type[BoostingDecisionMaker]
     featurizer_class: Type[BoostingFeaturizer]
     filter_no_defect: bool
-    global_folder: Optional[str]
-    global_model: Optional[BoostingDecisionMaker]
     model_chooser: ModelChooser
-    features: list[int]
-    monotonous_features: list[int]
-    n_estimators: int
-    max_depth: int
+    configured_features: list[int]
+    configured_monotonous_features: list[int]
+    configured_n_estimators: int
+    configured_max_depth: int
 
     def __init__(
         self,
@@ -488,12 +486,10 @@ class AnalysisModelTraining:
         model_type: ModelType,
         model_chooser: ModelChooser,
         model_class: Optional[Type[BoostingDecisionMaker]] = None,
-        use_global_features: bool = True,
         *,
         db_access: Optional[DbAccess] = None,
-        global_model: Optional[BoostingDecisionMaker] = None,
     ) -> None:
-        """Create the training, use `create` to load the global model.
+        """Create the training.
 
         :param app_config: Application configuration
         :param search_cfg: Search configuration
@@ -501,9 +497,7 @@ class AnalysisModelTraining:
         :param model_chooser: Chooser of the models the features are built with and of the baseline model: the
             custom model of the project, or the global one
         :param model_class: Class of the trained model, `CustomBoostingDecisionMaker` by default
-        :param use_global_features: Whether to train on the features of the global model
         :param db_access: Optional data access, the configured one is created by default
-        :param global_model: Loaded model of the global folder, if it is configured
         """
         self.app_config = app_config
         self.search_cfg = search_cfg
@@ -512,97 +506,33 @@ class AnalysisModelTraining:
         self.db_access = db_access or create_db_access(app_config, search_cfg)
         self.model_type = model_type
         if model_type is ModelType.suggestion:
-            self.global_folder = self.search_cfg.SuggestBoostModelFolder
-            self.features = text_processing.transform_string_feature_range_into_list(
+            self.configured_features = text_processing.transform_string_feature_range_into_list(
                 self.search_cfg.SuggestBoostModelFeatures
             )
-            self.monotonous_features = text_processing.transform_string_feature_range_into_list(
+            self.configured_monotonous_features = text_processing.transform_string_feature_range_into_list(
                 self.search_cfg.SuggestBoostModelMonotonousFeatures
             )
-            self.n_estimators = self.search_cfg.SuggestBoostModelNumEstimators
-            self.max_depth = self.search_cfg.SuggestBoostModelMaxDepth
+            self.configured_n_estimators = self.search_cfg.SuggestBoostModelNumEstimators
+            self.configured_max_depth = self.search_cfg.SuggestBoostModelMaxDepth
             self.featurizer_class = SuggestBoostingFeaturizer
             self.filter_no_defect = False
         elif model_type is ModelType.auto_analysis:
-            self.global_folder = self.search_cfg.BoostModelFolder
-            self.features = text_processing.transform_string_feature_range_into_list(
+            self.configured_features = text_processing.transform_string_feature_range_into_list(
                 self.search_cfg.AutoBoostModelFeatures
             )
-            self.monotonous_features = text_processing.transform_string_feature_range_into_list(
+            self.configured_monotonous_features = text_processing.transform_string_feature_range_into_list(
                 self.search_cfg.AutoBoostModelMonotonousFeatures
             )
-            self.n_estimators = self.search_cfg.AutoBoostModelNumEstimators
-            self.max_depth = self.search_cfg.AutoBoostModelMaxDepth
+            self.configured_n_estimators = self.search_cfg.AutoBoostModelNumEstimators
+            self.configured_max_depth = self.search_cfg.AutoBoostModelMaxDepth
             self.featurizer_class = BoostingFeaturizer
             self.filter_no_defect = True
         else:
             raise ValueError(f"Incorrect model type {model_type}")
 
         self.model_class = model_class if model_class else CustomBoostingDecisionMaker
-
-        self.global_model = global_model if self.global_folder else None
-        # Train on the features of the global model, so new models follow the features of the current release
-        if self.global_model is not None and use_global_features:
-            self.features = self.global_model.feature_ids
-            self.monotonous_features = list(self.global_model.monotonous_features)
-
-        supported_features = set(self.featurizer_class.get_supported_feature_ids())
-        unsupported_features = [feature for feature in self.features if feature not in supported_features]
-        if unsupported_features:
-            LOGGER.info(f"Unsupported features are excluded from training: {unsupported_features}")
-        self.features = [feature for feature in self.features if feature in supported_features]
-        self.monotonous_features = [feature for feature in self.monotonous_features if feature in supported_features]
-
-        if not self.features:
-            raise ValueError('No feature config found, please correct values in "search_cfg" parameter')
-
         self.namespace_finder = namespace_finder.NamespaceFinder(app_config)
         self.model_chooser = model_chooser
-
-    @classmethod
-    async def create(
-        cls,
-        app_config: ApplicationConfig,
-        search_cfg: SearchConfig,
-        model_type: ModelType,
-        model_chooser: ModelChooser,
-        model_class: Optional[Type[BoostingDecisionMaker]] = None,
-        use_global_features: bool = True,
-        *,
-        db_access: Optional[DbAccess] = None,
-    ) -> "AnalysisModelTraining":
-        """Create the training with the global model of the model type loaded, if its folder is configured.
-
-        :param app_config: Application configuration
-        :param search_cfg: Search configuration
-        :param model_type: Type of the trained model, suggestion or auto-analysis
-        :param model_chooser: Chooser of the models the features are built with and of the baseline model: the
-            custom model of the project, or the global one
-        :param model_class: Class of the trained model, `CustomBoostingDecisionMaker` by default
-        :param use_global_features: Whether to train on the features of the global model
-        :param db_access: Optional data access, the configured one is created by default
-        :return: The training
-        """
-        if model_type is ModelType.suggestion:
-            global_folder = search_cfg.SuggestBoostModelFolder
-        elif model_type is ModelType.auto_analysis:
-            global_folder = search_cfg.BoostModelFolder
-        else:
-            raise ValueError(f"Incorrect model type {model_type}")
-        global_model = None
-        if global_folder:
-            global_model = BoostingDecisionMaker(storage.create_filesystem(global_folder))
-            await global_model.load_model()
-        return cls(
-            app_config,
-            search_cfg,
-            model_type,
-            model_chooser,
-            model_class,
-            use_global_features,
-            db_access=db_access,
-            global_model=global_model,
-        )
 
     def _get_config_for_boosting(self, number_of_log_lines: int, namespaces) -> dict[str, Any]:
         return {
@@ -610,7 +540,6 @@ class AnalysisModelTraining:
             "min_should_match": 0.4,
             "min_word_length": self.search_cfg.MinWordLength,
             "number_of_log_lines": number_of_log_lines,
-            "boosting_model": self.global_folder,
             "chosen_namespaces": namespaces,
             "time_weight_decay": self.search_cfg.TimeWeightDecay,
         }
@@ -809,13 +738,16 @@ class AnalysisModelTraining:
     ) -> tuple[dict[str, list[float]], dict[str, list[float]], bool, float]:
         return train_several_times(new_model, data, labels, random_states, baseline_model)
 
-    async def _choose_baseline_model(self, project_id: int) -> Optional[BoostingDecisionMaker]:
-        """Choose the model the new one is compared with: the custom model of the project, or the global one.
+    async def _get_model(self, project_id: int, global_model: bool = False) -> Optional[BoostingDecisionMaker]:
+        """Get a model of the trained type: the custom model of the project if it has one, or the global one.
 
         :param project_id: The project ID
-        :return: The model, or None if the project has no custom model and the global model folder is not configured
+        :param global_model: Whether to get the global model even if the project has a custom one
+        :return: The model, or None if there is no custom model to use and the global model folder is not configured
         """
-        model = await self.model_chooser.choose_model(project_id, self.model_type)
+        model = await self.model_chooser.choose_model(
+            project_id, self.model_type, custom_model_prob=0.0 if global_model else 1.0
+        )
         if isinstance(model, BoostingDecisionMaker):
             return model
         return None
@@ -823,17 +755,35 @@ class AnalysisModelTraining:
     async def train(self, project_info: TrainInfo) -> tuple[int, dict[str, Any]]:
         time_training = monotonic()
         model_name = f'{project_info.model_type.name}_model_{datetime.now().strftime("%Y-%m-%d")}'
-        baseline_model = await self._choose_baseline_model(project_info.project)
-        baseline_model_folder = get_model_folder_name(baseline_model, self.global_folder)
+        baseline_model = await self._get_model(project_info.project)
+        baseline_model_folder = get_model_folder_name(baseline_model)
         new_model_folder = f"{project_info.model_type.name}_model/{model_name}/"
+
+        global_model = await self._get_model(project_info.project, True)
+        if self.configured_features:
+            features = self.configured_features
+        elif global_model:
+            features = global_model.feature_ids
+        else:
+            features = None
+
+        if self.configured_monotonous_features:
+            monotonous_features = self.configured_monotonous_features
+        elif global_model and not self.configured_features:
+            monotonous_features = list(global_model.monotonous_features)
+        else:
+            monotonous_features = None
+
+        if not features:
+            raise ValueError("No feature config found, please correct values in configuration parameter")
 
         LOGGER.info(f'Train "{self.model_type.name}" model using class: {self.model_class.__name__}')
         new_model = self.model_class(
             storage.create(self.app_config, project_id=project_info.project, path=new_model_folder),
-            features=self.features,
-            monotonous_features=self.monotonous_features,
-            n_estimators=self.n_estimators,
-            max_depth=self.max_depth,
+            features=features,
+            monotonous_features=monotonous_features,
+            n_estimators=self.configured_n_estimators,
+            max_depth=self.configured_max_depth,
         )
 
         train_log_info: DefaultDict[str, dict[str, Any]] = DefaultDict(

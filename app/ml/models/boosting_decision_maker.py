@@ -52,8 +52,9 @@ class BoostingDecisionMaker(MlModel):
         max_depth: Optional[int] = None,
         random_state: Optional[int] = None,
         learning_rate: Optional[float] = None,
+        path: Optional[str] = None,
     ) -> None:
-        super().__init__(object_saver, tags)
+        super().__init__(object_saver, tags, path=path)
         self.n_estimators = n_estimators if n_estimators is not None else DEFAULT_N_ESTIMATORS
         self.max_depth = max_depth if max_depth is not None else DEFAULT_MAX_DEPTH
         self.random_state = random_state if random_state is not None else DEFAULT_RANDOM_STATE

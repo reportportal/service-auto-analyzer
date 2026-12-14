@@ -77,7 +77,7 @@ class TriggerManager:
             return DefectTypeModelTraining(
                 self._app_config, self._search_cfg, self._model_chooser, db_access=self._db_access
             )
-        return await AnalysisModelTraining.create(
+        return AnalysisModelTraining(
             self._app_config, self._search_cfg, model, self._model_chooser, db_access=self._db_access
         )
 

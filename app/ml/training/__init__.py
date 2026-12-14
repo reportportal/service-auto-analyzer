@@ -39,17 +39,15 @@ DUE_PROPORTION = 0.2
 T = TypeVar("T")
 
 
-def get_model_folder_name(model: Optional[MlModel], global_folder: Optional[str]) -> str:
+def get_model_folder_name(model: Optional[MlModel]) -> str:
     """Get the folder name of a model for training statistics.
 
     :param model: The model, custom or global
-    :param global_folder: Configured folder of the global model, the storage of a global model doesn't hold it
     :return: The folder name, or an empty string if there is no model
     """
     if model is None:
         return ""
-    folder = model.object_saver.path if model.is_custom else global_folder or ""
-    return os.path.basename(folder.strip("/").strip("\\"))
+    return os.path.basename(model.path.strip("/").strip("\\"))
 
 
 @dataclass(frozen=True)

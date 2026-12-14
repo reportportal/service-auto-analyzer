@@ -88,7 +88,7 @@ class ModelChooser:
             ],
         ):
             if folder.strip():
-                model = GLOBAL_MODEL_MAPPING[model_type](storage.create_filesystem(folder))
+                model = GLOBAL_MODEL_MAPPING[model_type](storage.create_filesystem(folder), path=folder)
                 await model.load_model()
                 result[model_type] = model
             else:
@@ -105,8 +105,9 @@ class ModelChooser:
     ) -> MlModel:
         use_for_hash = str(hash_source if hash_source is not None else project_id).encode("utf-8")
         hash_code = hashlib.md5(use_for_hash, usedforsecurity=False).digest()
-        test_value = int.from_bytes(hash_code, HASH_BYTE_ORDER) % 100
-        if test_value <= int(custom_model_prob * 100):
+        # Values from 1 to 100: probability 0.0 chooses no project, 1.0 every project, 0.5 a half of them
+        test_value = int.from_bytes(hash_code, HASH_BYTE_ORDER) % 100 + 1
+        if test_value <= round(custom_model_prob * 100):
             folders = await self.object_saver.get_folder_objects(f"{model_type.name}_model/", project_id)
             if len(folders):
                 try:

@@ -53,6 +53,5 @@ class RetrainingService:
             LOGGER.debug(f"Should be trained: {train_info.model_dump_json()}")
             gathered_data, training_log_info = await _retraining.train(train_info)
             await _retraining_triggering.clean_triggering_info(train_info.project, gathered_data)
-            LOGGER.debug(training_log_info)
             LOGGER.info(f"Stats info: {json.dumps(training_log_info)}")
         LOGGER.info("Finished training %.2f s", monotonic() - t_start)

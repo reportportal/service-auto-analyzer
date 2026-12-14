@@ -34,13 +34,22 @@ from app.utils import file_utils
 
 # Test constants for deterministic project IDs
 # Logic: if test_value > custom_model_prob -> use global model, else use custom model
-# For 0.5 probability: hash % 100 > 50 -> global model, hash % 100 <= 50 -> custom model
-PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH = 100000  # hash % 100 = 39, <= 50 -> uses custom model
-PROJECT_ID_CUSTOM_MODEL_GLOBAL_HASH = 100051  # hash % 100 = 55, > 50 -> uses global model
-HASH_SOURCE_CUSTOM = "test_hash_2"  # hash % 100 = 10, <= 50 -> uses custom model
-HASH_SOURCE_GLOBAL = "test_hash_1"  # hash % 100 = 90, > 50 -> uses global model
+# For 0.5 probability: hash % 100 >= 50 -> global model, hash % 100 < 50 -> custom model
+PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH = 100000  # hash % 100 = 39, < 50 -> uses custom model
+PROJECT_ID_CUSTOM_MODEL_GLOBAL_HASH = 100051  # hash % 100 = 55, >= 50 -> uses global model
+HASH_SOURCE_CUSTOM = "test_hash_2"  # hash % 100 = 10, < 50 -> uses custom model
+HASH_SOURCE_GLOBAL = "test_hash_1"  # hash % 100 = 90, >= 50 -> uses global model
+# Hash sources on the boundaries of probabilities
+HASH_SOURCE_0 = "boundary_22"  # hash % 100 = 0
+HASH_SOURCE_28 = "boundary_3"  # hash % 100 = 28, 0.29 * 100 is 28.999999999999996 in floats
+HASH_SOURCE_49 = "boundary_107"  # hash % 100 = 49
+HASH_SOURCE_50 = "boundary_12"  # hash % 100 = 50
+HASH_SOURCE_99 = "boundary_94"  # hash % 100 = 99
 CUSTOM_DT_MODEL_TAGS = ["defect_type_model/model", "custom defect type model"]
-GLOBAL_DT_MODEL_TAGS = ["global defect type model"]
+GLOBAL_DT_MODEL_FOLDER = file_utils.strip_path(
+    file_utils.read_json_file("res", "model_settings.json", to_json=True)["GLOBAL_DEFECT_TYPE_MODEL_FOLDER"]
+)
+GLOBAL_DT_MODEL_TAGS = [GLOBAL_DT_MODEL_FOLDER, "global defect type model"]
 GLOBAL_AA_MODEL_TAGS = ["auto_analysis_model/model", "custom boosting model"]
 
 
@@ -333,6 +342,36 @@ class TestModelChooserChooseModel:
             result = all(r.get_model_info() == results[0].get_model_info() for r in results)
             assert result, f"Non-deterministic behavior for project_id={project_id}, hash_source={hash_source}"
 
+    @pytest.mark.parametrize(
+        ("hash_source", "custom_model_prob", "expected_tags"),
+        [
+            pytest.param(HASH_SOURCE_0, 0.0, GLOBAL_DT_MODEL_TAGS, id="hash_0_prob_0"),
+            pytest.param(HASH_SOURCE_0, 0.01, CUSTOM_DT_MODEL_TAGS, id="hash_0_prob_0.01"),
+            pytest.param(HASH_SOURCE_28, 0.29, CUSTOM_DT_MODEL_TAGS, id="hash_28_prob_0.29"),
+            pytest.param(HASH_SOURCE_49, 0.5, CUSTOM_DT_MODEL_TAGS, id="hash_49_prob_0.5"),
+            pytest.param(HASH_SOURCE_50, 0.5, GLOBAL_DT_MODEL_TAGS, id="hash_50_prob_0.5"),
+            pytest.param(HASH_SOURCE_99, 0.99, GLOBAL_DT_MODEL_TAGS, id="hash_99_prob_0.99"),
+            pytest.param(HASH_SOURCE_99, 1.0, CUSTOM_DT_MODEL_TAGS, id="hash_99_prob_1"),
+        ],
+    )
+    async def test_probability_boundaries(
+        self,
+        model_chooser: ModelChooser,
+        custom_dt_model_test: DefectTypeModel,
+        global_dt_model_test: DefectTypeModel,
+        hash_source: str,
+        custom_model_prob: float,
+        expected_tags: list[str],
+    ) -> None:
+        """Probability P chooses the custom model for hash values below P * 100, so for exactly P of projects."""
+        result = await model_chooser.choose_model(
+            PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH,
+            ModelType.defect_type,
+            custom_model_prob=custom_model_prob,
+            hash_source=hash_source,
+        )
+        assert result.get_model_info() == expected_tags
+
     async def test_edge_cases(
         self, model_chooser: ModelChooser, custom_dt_model_test: DefectTypeModel, global_dt_model_test: DefectTypeModel
     ):
@@ -353,3 +392,17 @@ class TestModelChooserChooseModel:
         project_id_no_custom = 999999999
         result = await model_chooser.choose_model(project_id_no_custom, ModelType.defect_type, custom_model_prob=1.0)
         assert result.get_model_info() == GLOBAL_DT_MODEL_TAGS
+
+    async def test_models_know_their_folders(
+        self, model_chooser: ModelChooser, search_config: SearchConfig, custom_dt_model_test: DefectTypeModel
+    ) -> None:
+        """Global models get the configured folder, their storages hold it in the configuration, not in the path."""
+        global_model = await model_chooser.choose_model(
+            PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH, ModelType.defect_type, custom_model_prob=0.0
+        )
+        assert global_model.get_model_info() == GLOBAL_DT_MODEL_TAGS
+        assert global_model.path == search_config.GlobalDefectTypeModelFolder
+
+        custom_model = await model_chooser.choose_model(PROJECT_ID_CUSTOM_MODEL_CUSTOM_HASH, ModelType.defect_type)
+        assert custom_model.is_custom is True
+        assert custom_model.path == custom_model.object_saver.path

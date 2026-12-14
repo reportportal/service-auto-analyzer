@@ -91,9 +91,14 @@ class DefectTypeModel(MlModel):
     n_estimators: int
 
     def __init__(
-        self, object_saver: ObjectSaver, tags: str = "global defect type model", *, n_estimators: Optional[int] = None
+        self,
+        object_saver: ObjectSaver,
+        tags: str = "global defect type model",
+        *,
+        n_estimators: Optional[int] = None,
+        path: Optional[str] = None,
     ) -> None:
-        super().__init__(object_saver, tags)
+        super().__init__(object_saver, tags, path=path)
         self._loaded = False
         self.count_vectorizer_models = DefaultDict(get_vectorizer_model)
         self.models = DefaultDict(get_classifier_model)

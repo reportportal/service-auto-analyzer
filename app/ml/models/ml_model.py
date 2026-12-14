@@ -13,7 +13,7 @@
 #  limitations under the License.
 
 from abc import ABCMeta, abstractmethod
-from typing import Any, Iterable
+from typing import Any, Iterable, Optional
 
 from app.storage.object_saver import ObjectSaver
 
@@ -23,10 +23,19 @@ class MlModel(metaclass=ABCMeta):
 
     tags: list[str]
     object_saver: ObjectSaver
+    path: str
 
-    def __init__(self, object_saver: ObjectSaver, tags: str) -> None:
+    def __init__(self, object_saver: ObjectSaver, tags: str, *, path: Optional[str] = None) -> None:
+        """Create the model.
+
+        :param object_saver: Storage of the model files
+        :param tags: Comma-separated tags of the model
+        :param path: Folder of the model, the path of the storage by default; storages of global models hold their
+            folder in the configuration, so pass it for them
+        """
         self.tags = [tag.strip() for tag in tags.split(",")]
         self.object_saver = object_saver
+        self.path = object_saver.path if path is None else path
 
     async def _load_models(self, model_files: list[str]) -> list[Any]:
         result = []
@@ -42,7 +51,7 @@ class MlModel(metaclass=ABCMeta):
             await self.object_saver.put_project_object(object_to_save, file_name, using_json=False)
 
     def get_model_info(self) -> list[str]:
-        folder_name = self.object_saver.path.strip("/").strip("\\").strip()
+        folder_name = self.path.strip("/").strip("\\").strip()
         tags = self.tags
         if folder_name:
             tags = [folder_name] + self.tags

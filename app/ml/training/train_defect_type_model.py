@@ -327,7 +327,7 @@ class DefectTypeModelTraining:
         start_time = monotonic()
         model_name = f'{project_info.model_type.name}_model_{datetime.now().strftime("%Y-%m-%d")}'
         baseline_model = await self._choose_baseline_model(project_info.project)
-        baseline_model_folder = get_model_folder_name(baseline_model, self.search_cfg.GlobalDefectTypeModelFolder)
+        baseline_model_folder = get_model_folder_name(baseline_model)
         new_model_folder = f"{project_info.model_type.name}_model/{model_name}/"
 
         LOGGER.info(f'Train "{ModelType.defect_type.name}" model using class: {self.model_class.__name__}')

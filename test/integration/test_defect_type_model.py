@@ -103,7 +103,7 @@ async def test_train_uses_db_access_issue_history_query() -> None:
         yield {"_index": "rp_123", "_id": "1001", "_source": {field: source[field] for field in query["_source"]}}
 
     with mock.patch("opensearchpy.helpers.async_scan", new=mock.Mock(side_effect=fake_scan)) as scan_mock:
-        training = await DefectTypeModelTraining.create(
+        training = DefectTypeModelTraining(
             APP_CONFIG,
             search_cfg,
             model_chooser=model_chooser,

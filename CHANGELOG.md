@@ -34,6 +34,7 @@
 - `minio` and `boto3` dependencies, the MinIO client: `minio` datastore type is served by the `s3` client, by @HardNorth
 - Unused `unique_id`, `logs.message_words_number`, `logs.found_exceptions_extended`, `logs.paths`, `logs.message_lines` and `logs.message_for_clustering` fields are not stored in indices anymore, by @HardNorth
 ### Fixed
+- Defect type model training compares the new model with the custom model of the project, if it has one, instead of always with the global model, and keeps the labels of the custom model the new one doesn't improve, by @HardNorth
 - With `DISABLE_TRAIN=true` the `train` queue had no consumer and could grow forever, now its messages are discarded, by @HardNorth
 - `namespace_finder` requests with launches of several projects saved namespaces of all of them under the last project, by @HardNorth
 - Deprecated `ANALYZER_BINSTORE_TYPE` config parameter was ignored, now it's used if `DATASTORE_TYPE` is not set, by @HardNorth

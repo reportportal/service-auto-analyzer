@@ -255,62 +255,42 @@ class DefectTypeModelTraining:
     app_config: ApplicationConfig
     search_cfg: SearchConfig
     db_access: DbAccess
-    baseline_model: Optional[DefectTypeModel] = None
-    model_chooser: Optional[ModelChooser]
+    model_chooser: ModelChooser
     model_class: Type[DefectTypeModel]
 
     def __init__(
         self,
         app_config: ApplicationConfig,
         search_cfg: SearchConfig,
-        model_chooser: Optional[ModelChooser] = None,
+        model_chooser: ModelChooser,
         model_class: Optional[Type[DefectTypeModel]] = None,
         *,
         db_access: Optional[DbAccess] = None,
-        baseline_model: Optional[DefectTypeModel] = None,
     ) -> None:
-        """Create the training, use `create` to load the baseline model.
+        """Create the training.
 
         :param app_config: Application configuration
         :param search_cfg: Search configuration
-        :param model_chooser: Optional chooser of the models
+        :param model_chooser: Chooser of the baseline model: the custom model of the project, or the global one
         :param model_class: Class of the trained model, `CustomDefectTypeModel` by default
         :param db_access: Optional data access, the configured one is created by default
-        :param baseline_model: Loaded global defect type model, if its folder is configured
         """
         self.app_config = app_config
         self.search_cfg = search_cfg
         self.db_access = db_access or create_db_access(app_config, search_cfg)
-        self.baseline_model = baseline_model
         self.model_chooser = model_chooser
         self.model_class = model_class if model_class else CustomDefectTypeModel
 
-    @classmethod
-    async def create(
-        cls,
-        app_config: ApplicationConfig,
-        search_cfg: SearchConfig,
-        model_chooser: Optional[ModelChooser] = None,
-        model_class: Optional[Type[DefectTypeModel]] = None,
-        *,
-        db_access: Optional[DbAccess] = None,
-    ) -> "DefectTypeModelTraining":
-        """Create the training with the global defect type model loaded, if its folder is configured.
+    async def _choose_baseline_model(self, project_id: int) -> Optional[DefectTypeModel]:
+        """Choose the model the new one is compared with: the custom model of the project, or the global one.
 
-        :param app_config: Application configuration
-        :param search_cfg: Search configuration
-        :param model_chooser: Optional chooser of the models
-        :param model_class: Class of the trained model, `CustomDefectTypeModel` by default
-        :param db_access: Optional data access, the configured one is created by default
-        :return: The training
+        :param project_id: The project ID
+        :return: The model, or None if the project has no custom model and the global model folder is not configured
         """
-        baseline_model = None
-        if search_cfg.GlobalDefectTypeModelFolder:
-            baseline_model = DefectTypeModel(storage.create_filesystem(search_cfg.GlobalDefectTypeModelFolder))
-            await baseline_model.load_model()
-        return cls(
-            app_config, search_cfg, model_chooser, model_class, db_access=db_access, baseline_model=baseline_model
-        )
+        model = await self.model_chooser.choose_model(project_id, ModelType.defect_type)
+        if isinstance(model, DefectTypeModel):
+            return model
+        return None
 
     async def _query_data(
         self, projects: list[int], stat_data_storage: Optional[DefaultDict[str, dict[str, Any]]]
@@ -339,14 +319,16 @@ class DefectTypeModelTraining:
         label: str,
         data: list[TrainingEntry[str]],
         random_states: Optional[list[int]] = None,
+        baseline_model: Optional[DefectTypeModel] = None,
     ) -> tuple[list[float], list[float], bool, float]:
-        return train_several_times(new_model, label, data, random_states, self.baseline_model)
+        return train_several_times(new_model, label, data, random_states, baseline_model)
 
     async def train(self, project_info: TrainInfo) -> tuple[int, dict[str, dict[str, Any]]]:
         start_time = monotonic()
         model_name = f'{project_info.model_type.name}_model_{datetime.now().strftime("%Y-%m-%d")}'
-        if self.search_cfg.GlobalDefectTypeModelFolder:
-            baseline_model_folder = os.path.basename(self.search_cfg.GlobalDefectTypeModelFolder)
+        baseline_model = await self._choose_baseline_model(project_info.project)
+        if baseline_model:
+            baseline_model_folder = os.path.basename(baseline_model.object_saver.path.strip("/").strip("\\"))
         else:
             baseline_model_folder = ""
         new_model_folder = f"{project_info.model_type.name}_model/{model_name}/"
@@ -381,7 +363,7 @@ class DefectTypeModelTraining:
             LOGGER.info(f"Label to train the model {label}")
 
             baseline_model_results, new_model_results, bad_data_proportion, proportion_binary_labels = (
-                self._train_several_times(new_model, label, train_data, TRAIN_DATA_RANDOM_STATES)
+                self._train_several_times(new_model, label, train_data, TRAIN_DATA_RANDOM_STATES, baseline_model)
             )
             data_proportion_min = min(proportion_binary_labels, data_proportion_min)
 
@@ -414,14 +396,14 @@ class DefectTypeModelTraining:
                 best_random_state = TRAIN_DATA_RANDOM_STATES[max_train_result_idx]
 
                 LOGGER.info(f"Perform final training with random state: {best_random_state}")
-                self._train_several_times(new_model, label, train_data, [best_random_state])
+                self._train_several_times(new_model, label, train_data, [best_random_state], baseline_model)
 
                 train_log_info[label]["model_saved"] = 1
                 custom_models.append(label)
             else:
                 train_log_info[label]["model_saved"] = 0
-                if self.baseline_model:
-                    copy_model_part_from_baseline(label, new_model, self.baseline_model)
+                if baseline_model:
+                    copy_model_part_from_baseline(label, new_model, baseline_model)
                 if train_log_info[label]["baseline_mean_metric"] > 0.001:
                     f1_baseline_models.append(train_log_info[label]["baseline_mean_metric"])
                     f1_chosen_models.append(train_log_info[label]["baseline_mean_metric"])
@@ -432,8 +414,7 @@ class DefectTypeModelTraining:
             LOGGER.debug("The custom model should be saved")
             train_log_info["all"]["model_saved"] = 1
             train_log_info["all"]["p_value"] = p_value_max
-            if self.model_chooser:
-                await self.model_chooser.delete_old_model(project_info.model_type, project_info.project)
+            await self.model_chooser.delete_old_model(project_info.model_type, project_info.project)
             await new_model.save_model()
 
         time_spent = monotonic() - start_time

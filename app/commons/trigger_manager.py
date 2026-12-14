@@ -74,7 +74,7 @@ class TriggerManager:
 
     async def _create_training(self, model: ModelType) -> Any:
         if model is ModelType.defect_type:
-            return await DefectTypeModelTraining.create(
+            return DefectTypeModelTraining(
                 self._app_config, self._search_cfg, self._model_chooser, db_access=self._db_access
             )
         return await AnalysisModelTraining.create(

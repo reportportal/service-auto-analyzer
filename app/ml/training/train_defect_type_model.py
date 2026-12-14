@@ -13,7 +13,6 @@
 #  limitations under the License.
 
 import math
-import os
 import random
 from collections import Counter, defaultdict
 from datetime import datetime
@@ -40,6 +39,7 @@ from app.ml.training import (
     TRAIN_DATA_RANDOM_STATES,
     TrainingEntry,
     balance_data,
+    get_model_folder_name,
     select_history_negative_types,
     validate_proportions,
 )
@@ -327,10 +327,7 @@ class DefectTypeModelTraining:
         start_time = monotonic()
         model_name = f'{project_info.model_type.name}_model_{datetime.now().strftime("%Y-%m-%d")}'
         baseline_model = await self._choose_baseline_model(project_info.project)
-        if baseline_model:
-            baseline_model_folder = os.path.basename(baseline_model.object_saver.path.strip("/").strip("\\"))
-        else:
-            baseline_model_folder = ""
+        baseline_model_folder = get_model_folder_name(baseline_model, self.search_cfg.GlobalDefectTypeModelFolder)
         new_model_folder = f"{project_info.model_type.name}_model/{model_name}/"
 
         LOGGER.info(f'Train "{ModelType.defect_type.name}" model using class: {self.model_class.__name__}')

@@ -104,7 +104,8 @@ def _make_model(model_class: type[DefectTypeModel], path: str) -> DefectTypeMode
     ("baseline_model", "expected_folder"),
     [
         (_make_model(CustomDefectTypeModel, CUSTOM_MODEL_PATH), "defect_type_model_2026-12-01"),
-        (_make_model(DefectTypeModel, GLOBAL_MODEL_PATH), "defect_type_model_2026-09-29"),
+        # The storage of a global model holds its folder in the configuration, not in the path
+        (_make_model(DefectTypeModel, ""), "defect_type_model_2026-09-29"),
         (None, ""),
     ],
     ids=["custom", "global", "none"],
@@ -116,7 +117,8 @@ async def test_train_compares_with_model_of_model_chooser(
     model_chooser.choose_model.return_value = baseline_model
     db_access = mock.Mock()
     db_access.iter_items_with_issue_history = _iter_items
-    training = DefectTypeModelTraining(APP_CONFIG, DEFAULT_SEARCH_CONFIG, model_chooser, db_access=db_access)
+    search_cfg = DEFAULT_SEARCH_CONFIG.model_copy(update={"GlobalDefectTypeModelFolder": GLOBAL_MODEL_PATH})
+    training = DefectTypeModelTraining(APP_CONFIG, search_cfg, model_chooser, db_access=db_access)
 
     with mock.patch.object(
         DefectTypeModelTraining, "_train_several_times", return_value=([], [], True, 0.0)

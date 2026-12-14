@@ -209,9 +209,10 @@ async def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> 
             "_train_several_times",
             return_value=({METRIC: [0.1]}, {METRIC: [0.1]}, True, 0.0),
         ) as train_mock:
-            await training.train(TrainInfo(model_type=model_type, project=123))
+            _, train_log_info = await training.train(TrainInfo(model_type=model_type, project=123))
 
-    choose_model_mock.assert_called_once_with(123, ModelType.defect_type)
+    # The baseline model to compare with, then the defect type model to build features with
+    assert choose_model_mock.call_args_list == [mock.call(123, model_type), mock.call(123, ModelType.defect_type)]
     training.namespace_finder.get_chosen_namespaces.assert_awaited_once_with(123)
     os_client.search.assert_called_once()
     assert os_client.search.call_args_list[0][0][0] == 123
@@ -232,6 +233,9 @@ async def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> 
 
     train_mock.assert_called_once()
     _, train_data, labels = train_mock.call_args[0]
+    # The project has no custom model, so the new model is compared with the global one
+    assert train_mock.call_args.kwargs["baseline_model"].is_custom is False
+    assert train_log_info[METRIC]["baseline_model"] == [f"{model_type.name}_model_2026-10-01"]
     # Every Test Item gives one positive and two negative rows, one row per found Test Item
     assert len(labels) == 12
     assert sum(labels) == 4
@@ -253,7 +257,7 @@ async def test_unsupported_configured_features_are_excluded() -> None:
         db_access=mock.Mock(spec=DbAccess),
     )
 
-    assert training.baseline_model is None
+    assert training.global_model is None
     assert training.features == [40, 41, 42]
     assert training.monotonous_features == [40]
 

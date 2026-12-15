@@ -1,10 +1,10 @@
-#  Copyright 2023 EPAM Systems
+#  Copyright 2025 EPAM Systems
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
 #  You may obtain a copy of the License at
 #
-#  https://www.apache.org/licenses/LICENSE-2.0
+#      https://www.apache.org/licenses/LICENSE-2.0
 #
 #  Unless required by applicable law or agreed to in writing, software
 #  distributed under the License is distributed on an "AS IS" BASIS,
@@ -20,12 +20,12 @@ import requests
 from moto.server import ThreadedMotoServer
 
 from app.commons.model.launch_objects import ApplicationConfig
-from app.storage.minio_client import MinioClient
+from app.storage.s3_client import S3Client
 from test import random_alphanumeric
 
-SERVER_PORT = 5123
+SERVER_PORT = 5124
 REGION = "us-west-1"
-BUCKET_PREFIX = "mprj-"
+BUCKET_PREFIX = "bprj-"
 # Mute Sonar warning about hardcoded HTTP URL, since this is a test setup
 # noinspection HttpUrlsUsage
 ENDPOINT = f"http://localhost:{SERVER_PORT}"  # NOSONAR
@@ -39,17 +39,31 @@ def run_s3():
     server.stop()
 
 
+CLIENTS: list[S3Client] = []
+
+
+@pytest.fixture(autouse=True)
+async def close_clients():
+    yield
+    for client in CLIENTS:
+        await client.aclose()
+    CLIENTS.clear()
+
+
 def create_storage_client(bucket_prefix=BUCKET_PREFIX, bucket_postfix=""):
-    return MinioClient(
+    # noinspection HttpUrlsUsage
+    client = S3Client(
         ApplicationConfig(
-            datastoreEndpoint=ENDPOINT,
+            datastoreEndpoint=ENDPOINT,  # NOSONAR
             datastoreRegion=REGION,
             datastoreBucketPrefix=bucket_prefix,
             datastoreBucketPostfix=bucket_postfix,
-            datastoreAccessKey="minio",
-            datastoreSecretKey="minio",
+            datastoreAccessKey="test",
+            datastoreSecretKey="test",
         )
     )
+    CLIENTS.append(client)
+    return client
 
 
 def get_url(bucket, object_name):
@@ -63,10 +77,10 @@ def get_url(bucket, object_name):
         (f"test/{BUCKET_PREFIX}", "2", f"{random_alphanumeric(16)}.json"),
     ],
 )
-def test_object_not_exists(bucket_prefix, bucket, object_name):
-    minio_client = create_storage_client(bucket_prefix)
+async def test_object_not_exists(bucket_prefix, bucket, object_name):
+    s3_client = create_storage_client(bucket_prefix)
 
-    assert not minio_client.does_object_exists("2", object_name)
+    assert not await s3_client.does_object_exists("2", object_name)
 
 
 @pytest.mark.parametrize(
@@ -76,12 +90,12 @@ def test_object_not_exists(bucket_prefix, bucket, object_name):
         (f"test/{BUCKET_PREFIX}", "2", f"{random_alphanumeric(16)}.json"),
     ],
 )
-def test_object_exists(bucket_prefix, bucket, object_name):
-    minio_client = create_storage_client(bucket_prefix)
+async def test_object_exists(bucket_prefix, bucket, object_name):
+    s3_client = create_storage_client(bucket_prefix)
 
-    minio_client.put_project_object({"test": True}, "2", object_name)
+    await s3_client.put_project_object({"test": True}, "2", object_name)
 
-    assert minio_client.does_object_exists("2", object_name)
+    assert await s3_client.does_object_exists("2", object_name)
 
 
 @pytest.mark.parametrize(
@@ -98,10 +112,10 @@ def test_object_exists(bucket_prefix, bucket, object_name):
         ),
     ],
 )
-def test_json_write(bucket_prefix, bucket, bucket_name, object_name, object_path):
-    minio_client = create_storage_client(bucket_prefix)
+async def test_json_write(bucket_prefix, bucket, bucket_name, object_name, object_path):
+    s3_client = create_storage_client(bucket_prefix)
 
-    minio_client.put_project_object({"test": True}, bucket, object_name, using_json=True)
+    await s3_client.put_project_object({"test": True}, bucket, object_name, using_json=True)
 
     headers = {
         "x-amz-date": "20231124T123217Z",
@@ -128,8 +142,8 @@ def test_json_write(bucket_prefix, bucket, bucket_name, object_name, object_path
         ),
     ],
 )
-def test_json_read(bucket_prefix, bucket, bucket_name, object_name, object_path):
-    minio_client = create_storage_client(bucket_prefix)
+async def test_json_read(bucket_prefix, bucket, bucket_name, object_name, object_path):
+    s3_client = create_storage_client(bucket_prefix)
 
     headers = {
         "x-amz-date": "20231124T124147Z",
@@ -140,7 +154,7 @@ def test_json_read(bucket_prefix, bucket, bucket_name, object_name, object_path)
     }
     requests.put(get_url(bucket_name, object_path), headers=headers, data='{"test": true}'.encode("utf-8"))
 
-    result = minio_client.get_project_object(bucket, object_name, using_json=True)
+    result = await s3_client.get_project_object(bucket, object_name, using_json=True)
     assert isinstance(result, dict)
     assert result["test"] is True
 
@@ -164,20 +178,20 @@ def test_json_read(bucket_prefix, bucket, bucket_name, object_name, object_path)
         ),
     ],
 )
-def test_not_existing_file_get(bucket_prefix, bucket, bucket_name, object_name, object_path):
-    minio_client = create_storage_client(bucket_prefix)
+async def test_not_existing_file_get(bucket_prefix, bucket, bucket_name, object_name, object_path):
+    s3_client = create_storage_client(bucket_prefix)
 
     with pytest.raises(ValueError) as exc:
-        minio_client.get_project_object("2", object_name)
+        await s3_client.get_project_object("2", object_name)
     assert exc.value.args[0] == f'Unable to get file in bucket "{bucket_name}" with path "{object_path}"'
 
 
 @pytest.mark.parametrize("bucket", ["2", "3"])
-def test_remove_not_existing_folder(bucket):
+async def test_remove_not_existing_folder(bucket):
     path = "test-remove-not-existing"
-    minio_client = create_storage_client()
+    s3_client = create_storage_client()
 
-    assert not minio_client.remove_folder_objects(bucket, path)
+    assert not await s3_client.remove_folder_objects(bucket, path)
 
 
 @pytest.mark.parametrize(
@@ -201,11 +215,11 @@ def test_remove_not_existing_folder(bucket):
         ),
     ],
 )
-def test_get_existing_folder(bucket_prefix, bucket, bucket_name, object_name, path, object_path):
+async def test_get_existing_folder(bucket_prefix, bucket, bucket_name, object_name, path, object_path):
     resource = "/".join([path, object_name])
 
-    minio_client = create_storage_client(bucket_prefix)
-    minio_client.put_project_object({"test": True}, bucket, resource)
+    s3_client = create_storage_client(bucket_prefix)
+    await s3_client.put_project_object({"test": True}, bucket, resource)
 
     headers = {
         "x-amz-date": "20231124T123217Z",
@@ -240,13 +254,13 @@ def test_get_existing_folder(bucket_prefix, bucket, bucket_name, object_name, pa
         ),
     ],
 )
-def test_remove_existing_folder(bucket_prefix, bucket, bucket_name, object_name, path, object_path):
+async def test_remove_existing_folder(bucket_prefix, bucket, bucket_name, object_name, path, object_path):
     resource = "/".join([path, object_name])
 
-    minio_client = create_storage_client(bucket_prefix)
-    minio_client.put_project_object({"test": True}, bucket, resource)
+    s3_client = create_storage_client(bucket_prefix)
+    await s3_client.put_project_object({"test": True}, bucket, resource)
 
-    assert minio_client.remove_folder_objects(bucket, path)
+    assert await s3_client.remove_folder_objects(bucket, path)
     headers = {
         "x-amz-date": "20231124T123217Z",
         "x-amz-content-sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -259,11 +273,11 @@ def test_remove_existing_folder(bucket_prefix, bucket, bucket_name, object_name,
     assert response.status_code == 404, f"Resource {resource_url} was not removed"
 
 
-def test_list_not_existing_folder():
+async def test_list_not_existing_folder():
     path = "test"
-    minio_client = create_storage_client()
+    s3_client = create_storage_client()
 
-    assert minio_client.get_folder_objects("4", path) == []
+    assert await s3_client.get_folder_objects("4", path) == []
 
 
 @pytest.mark.parametrize(
@@ -280,13 +294,13 @@ def test_list_not_existing_folder():
         ),
     ],
 )
-def test_list_existing_folder(bucket_prefix, bucket, bucket_name, object_name, path, object_path):
+async def test_list_existing_folder(bucket_prefix, bucket, bucket_name, object_name, path, object_path):
     resource = "/".join([path, object_name])
 
-    minio_client = create_storage_client(bucket_prefix)
-    minio_client.put_project_object({"test": True}, bucket, resource, using_json=True)
+    s3_client = create_storage_client(bucket_prefix)
+    await s3_client.put_project_object({"test": True}, bucket, resource, using_json=True)
 
-    assert minio_client.get_folder_objects(bucket, path) == [resource]
+    assert await s3_client.get_folder_objects(bucket, path) == [resource]
 
 
 @pytest.mark.parametrize(
@@ -296,30 +310,30 @@ def test_list_existing_folder(bucket_prefix, bucket, bucket_name, object_name, p
         (f"test/{BUCKET_PREFIX}", "10"),
     ],
 )
-def test_list_folder_not_recursive(bucket_prefix, bucket):
+async def test_list_folder_not_recursive(bucket_prefix, bucket):
     """Listing a folder should return only its direct children, not objects of nested folders."""
     path = "suggestion_model/"
     model_folder = f"{path}suggestion_model_2026-07-01"
 
-    minio_client = create_storage_client(bucket_prefix)
-    minio_client.put_project_object({"test": True}, bucket, f"{model_folder}/boost_model.pickle", using_json=True)
-    minio_client.put_project_object(
+    s3_client = create_storage_client(bucket_prefix)
+    await s3_client.put_project_object({"test": True}, bucket, f"{model_folder}/boost_model.pickle", using_json=True)
+    await s3_client.put_project_object(
         {"test": True}, bucket, f"{model_folder}/data_features_config.pickle", using_json=True
     )
 
-    assert minio_client.get_folder_objects(bucket, path) == [model_folder]
+    assert await s3_client.get_folder_objects(bucket, path) == [model_folder]
 
 
-def test_list_dir_separators():
+async def test_list_dir_separators():
     bucket = "7"
     object_name = f"{random_alphanumeric(16)}.json"
     path = "test/"
     resource = path + object_name
 
-    minio_client = create_storage_client()
-    minio_client.put_project_object({"test": True}, bucket, resource, using_json=True)
+    s3_client = create_storage_client()
+    await s3_client.put_project_object({"test": True}, bucket, resource, using_json=True)
 
-    assert minio_client.get_folder_objects(bucket, path) == [resource]
+    assert await s3_client.get_folder_objects(bucket, path) == [resource]
 
 
 @pytest.mark.parametrize(
@@ -343,19 +357,19 @@ def test_list_dir_separators():
         ),
     ],
 )
-def test_remove_project_objects(bucket_prefix, bucket, bucket_name, object_name, path, object_path):
+async def test_remove_project_objects(bucket_prefix, bucket, bucket_name, object_name, path, object_path):
     resource = "/".join([path, object_name])
 
-    minio_client = create_storage_client(bucket_prefix)
-    minio_client.put_project_object({"test": True}, bucket, resource, using_json=True)
+    s3_client = create_storage_client(bucket_prefix)
+    await s3_client.put_project_object({"test": True}, bucket, resource, using_json=True)
 
-    result = minio_client.get_project_object(bucket, resource, using_json=True)
+    result = await s3_client.get_project_object(bucket, resource, using_json=True)
     assert isinstance(result, dict)
     assert result["test"] is True
 
-    minio_client.remove_project_objects(bucket, [resource])
+    await s3_client.remove_project_objects(bucket, [resource])
     with pytest.raises(ValueError):
-        minio_client.get_project_object(bucket, resource)
+        await s3_client.get_project_object(bucket, resource)
 
 
 @pytest.mark.parametrize(
@@ -372,10 +386,10 @@ def test_remove_project_objects(bucket_prefix, bucket, bucket_name, object_name,
         ),
     ],
 )
-def test_bucket_postfix_write(bucket_prefix, bucket_postfix, bucket, bucket_name, object_name, object_path):
-    minio_client = create_storage_client(bucket_prefix, bucket_postfix)
+async def test_bucket_postfix_write(bucket_prefix, bucket_postfix, bucket, bucket_name, object_name, object_path):
+    s3_client = create_storage_client(bucket_prefix, bucket_postfix)
 
-    minio_client.put_project_object({"test_postfix": True}, bucket, object_name, using_json=True)
+    await s3_client.put_project_object({"test_postfix": True}, bucket, object_name, using_json=True)
 
     headers = {
         "x-amz-date": "20231124T123217Z",
@@ -402,8 +416,8 @@ def test_bucket_postfix_write(bucket_prefix, bucket_postfix, bucket, bucket_name
         ),
     ],
 )
-def test_bucket_postfix_read(bucket_prefix, bucket_postfix, bucket, bucket_name, object_name, object_path):
-    minio_client = create_storage_client(bucket_prefix, bucket_postfix)
+async def test_bucket_postfix_read(bucket_prefix, bucket_postfix, bucket, bucket_name, object_name, object_path):
+    s3_client = create_storage_client(bucket_prefix, bucket_postfix)
 
     headers = {
         "x-amz-date": "20231124T124147Z",
@@ -414,7 +428,7 @@ def test_bucket_postfix_read(bucket_prefix, bucket_postfix, bucket, bucket_name,
     }
     requests.put(get_url(bucket_name, object_path), headers=headers, data='{"test_postfix": true}'.encode("utf-8"))
 
-    result = minio_client.get_project_object(bucket, object_name, using_json=True)
+    result = await s3_client.get_project_object(bucket, object_name, using_json=True)
     assert isinstance(result, dict)
     assert result["test_postfix"] is True
 
@@ -426,10 +440,10 @@ def test_bucket_postfix_read(bucket_prefix, bucket_postfix, bucket, bucket_name,
         (f"test/{BUCKET_PREFIX}", "-storage", "11", "test"),
     ],
 )
-def test_bucket_postfix_object_exists(bucket_prefix, bucket_postfix, bucket, bucket_name):
+async def test_bucket_postfix_object_exists(bucket_prefix, bucket_postfix, bucket, bucket_name):
     object_name = f"{random_alphanumeric(16)}.json"
-    minio_client = create_storage_client(bucket_prefix, bucket_postfix)
+    s3_client = create_storage_client(bucket_prefix, bucket_postfix)
 
-    minio_client.put_project_object({"test": True}, bucket, object_name)
+    await s3_client.put_project_object({"test": True}, bucket, object_name)
 
-    assert minio_client.does_object_exists(bucket, object_name)
+    assert await s3_client.does_object_exists(bucket, object_name)

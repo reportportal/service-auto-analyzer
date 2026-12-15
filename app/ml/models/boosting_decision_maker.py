@@ -52,8 +52,9 @@ class BoostingDecisionMaker(MlModel):
         max_depth: Optional[int] = None,
         random_state: Optional[int] = None,
         learning_rate: Optional[float] = None,
+        path: Optional[str] = None,
     ) -> None:
-        super().__init__(object_saver, tags)
+        super().__init__(object_saver, tags, path=path)
         self.n_estimators = n_estimators if n_estimators is not None else DEFAULT_N_ESTIMATORS
         self.max_depth = max_depth if max_depth is not None else DEFAULT_MAX_DEPTH
         self.random_state = random_state if random_state is not None else DEFAULT_RANDOM_STATE
@@ -81,10 +82,10 @@ class BoostingDecisionMaker(MlModel):
             return dict(zip(self.feature_ids, self.boost_model.feature_importances_.tolist()))
         return None
 
-    def load_model(self) -> None:
+    async def load_model(self) -> None:
         if self.loaded:
             return
-        boost_model, features_config = self._load_models(MODEL_FILES)
+        boost_model, features_config = await self._load_models(MODEL_FILES)
         if len(boost_model) > 3:
             # New model format
             self.n_estimators, self.max_depth, self.random_state, self.boost_model = boost_model
@@ -97,8 +98,8 @@ class BoostingDecisionMaker(MlModel):
             self.feature_ids = text_processing.transform_string_feature_range_into_list(features)
         self._loaded = True
 
-    def save_model(self):
-        self._save_models(
+    async def save_model(self) -> None:
+        await self._save_models(
             zip(
                 MODEL_FILES,
                 [

@@ -28,11 +28,11 @@ from typing import Any, Optional
 
 from app.commons import logging as my_logging
 from app.commons.async_amqp import AsyncAmqpClient
-from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
+from app.commons.model.launch_objects import ApplicationConfig, DbType, SearchConfig
 from app.commons.model.ml import ModelType
 from app.coordinator.budget import IntakeBudget
 from app.coordinator.coordinator import Coordinator, DiscardingCoordinator, LaneCoordinator
-from app.coordinator.health import HealthServer, OpenSearchHealth
+from app.coordinator.health import DbHealth, HealthServer
 from app.coordinator.pool import InlinePool, TaskPool, WorkerPool
 from app.utils import file_utils
 
@@ -115,6 +115,10 @@ def read_model_settings() -> dict[str, Any]:
     if not model_settings or not isinstance(model_settings, dict):
         raise RuntimeError("Failed to read model settings")
     return model_settings
+
+
+MINIO_DATASTORE_TYPE = "minio"
+S3_DATASTORE_TYPE = "s3"
 
 
 def deprecation_message(name: str, replacement: str) -> str:
@@ -210,6 +214,20 @@ def read_datastore_default_bucket_name(bucket_prefix: str) -> str:
     return "rp-bucket"
 
 
+def read_db_type() -> DbType:
+    """Read the type of the database which stores Test Items.
+
+    :return: The database type, OpenSearch by default
+    :raises ValueError: If the type is not supported
+    """
+    value = os.getenv("RP_DB_TYPE", DbType.OPENSEARCH.value).strip().lower()
+    try:
+        return DbType(value)
+    except ValueError:
+        supported = ", ".join(db_type.value for db_type in DbType)
+        raise ValueError(f'Database type "{value}" is not supported, possible types are: {supported}') from None
+
+
 def build_app_config() -> ApplicationConfig:
     """Read the application configuration from environment variables, old and new names.
 
@@ -219,11 +237,29 @@ def build_app_config() -> ApplicationConfig:
     datastore_type = (
         getenv_with_deprecated("DATASTORE_TYPE", "ANALYZER_BINSTORE_TYPE", "ANALYZER_BINARYSTORE_TYPE") or "filesystem"
     )
+    minio_type = datastore_type == MINIO_DATASTORE_TYPE
+    if minio_type:
+        # The S3 client keeps the bucket per project layout of the removed MinIO client
+        warnings.warn(
+            f"'{MINIO_DATASTORE_TYPE}' datastore type is deprecated, use '{S3_DATASTORE_TYPE}' instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        datastore_type = S3_DATASTORE_TYPE
     datastore_endpoint = read_datastore_endpoint(datastore_type)
+    if minio_type and not datastore_endpoint:
+        # Mute Sonar about hardcoded HTTP URL, since this is a hostname inside a docker-compose file
+        datastore_endpoint = "http://minio:9000"  # NOSONAR
     datastore_region = read_datastore_region(datastore_type)
     datastore_bucket_prefix = read_datastore_bucket_prefix()
     datastore_default_bucket_name = read_datastore_default_bucket_name(datastore_bucket_prefix)
     datastore_path = (getenv_with_deprecated("DATASTORE_PATH", "FILESYSTEM_DEFAULT_PATH") or "storage").strip()
+    datastore_access_key = getenv_with_deprecated("DATASTORE_ACCESSKEY", "MINIO_ACCESS_KEY")
+    datastore_secret_key = getenv_with_deprecated("DATASTORE_SECRETKEY", "MINIO_SECRET_KEY")
+    if minio_type:
+        # Default credentials of the MinIO container of ReportPortal docker-compose files
+        datastore_access_key = datastore_access_key or "minio"
+        datastore_secret_key = datastore_secret_key or "minio123"
     return ApplicationConfig(
         # ES/OS settings
         # Mute Sonar about hardcoded HTTP URL, since this is a hostname inside a docker-compose file
@@ -240,6 +276,14 @@ def build_app_config() -> ApplicationConfig:
         esChunkNumber=int(os.getenv("ES_CHUNK_NUMBER", "1000")),
         esChunkNumberUpdateClusters=int(os.getenv("ES_CHUNK_NUMBER_UPDATE_CLUSTERS", "500")),
         esProjectIndexPrefix=os.getenv("ES_PROJECT_INDEX_PREFIX", "").strip(),
+        # PostgreSQL settings, the same variables as in ReportPortal API service
+        dbType=read_db_type(),
+        dbHost=os.getenv("RP_DB_HOST", "postgres").strip(),
+        dbPort=int(os.getenv("RP_DB_PORT", "5432")),
+        dbUser=os.getenv("RP_DB_USER", "rpuser").strip(),
+        dbPassword=os.getenv("RP_DB_PASS", ""),
+        dbName=os.getenv("RP_DB_NAME", "reportportal").strip(),
+        dbSchema=os.getenv("RP_DB_SCHEMA", "analyzer").strip(),
         # AMQP settings
         amqpUrl=os.getenv("AMQP_URL", "").strip("/").strip("\\") + "/" + os.getenv("AMQP_VIRTUAL_HOST", "analyzer"),
         amqpExchangeName=os.getenv("AMQP_EXCHANGE_NAME", "analyzer"),
@@ -264,8 +308,8 @@ def build_app_config() -> ApplicationConfig:
         datastoreBucketPrefix=datastore_bucket_prefix,
         datastoreBucketPostfix=os.getenv("DATASTORE_BUCKETPOSTFIX", ""),
         datastoreDefaultBucketName=datastore_default_bucket_name,
-        datastoreAccessKey=getenv_with_deprecated("DATASTORE_ACCESSKEY", "MINIO_ACCESS_KEY"),
-        datastoreSecretKey=getenv_with_deprecated("DATASTORE_SECRETKEY", "MINIO_SECRET_KEY"),
+        datastoreAccessKey=datastore_access_key,
+        datastoreSecretKey=datastore_secret_key,
         datastoreAzureAccountName=os.getenv("DATASTORE_AZURE_ACCOUNTNAME"),
         datastoreAzureAccountKey=os.getenv("DATASTORE_AZURE_ACCOUNTKEY"),
         datastoreAzureEndpoint=os.getenv("DATASTORE_AZURE_ENDPOINT"),
@@ -292,6 +336,12 @@ def build_app_config() -> ApplicationConfig:
     )
 
 
+DEFAULT_BOOST_MA = {DbType.OPENSEARCH: "10.0", DbType.POSTGRESQL: "4.0"}
+"""Default boost of manually analyzed Test Items per database. It must stay below the same test case boost, or other
+tests analyzed manually, found by generic errors, win over the same test. OpenSearch BM25 scales the boost down when
+most Test Items are analyzed manually, PostgreSQL adds it as it is."""
+
+
 def build_search_config() -> SearchConfig:
     """Read the search configuration from environment variables.
 
@@ -301,7 +351,7 @@ def build_search_config() -> SearchConfig:
     return SearchConfig(
         MinShouldMatch=os.getenv("ES_MIN_SHOULD_MATCH", "80%"),
         BoostAA=float(os.getenv("ES_BOOST_AA", "0.0")),
-        BoostMA=float(os.getenv("ES_BOOST_MA", "10.0")),
+        BoostMA=float(os.getenv("ES_BOOST_MA", DEFAULT_BOOST_MA[read_db_type()])),
         BoostLaunch=float(os.getenv("ES_BOOST_LAUNCH", "4.0")),
         BoostTestCaseHash=float(os.getenv("ES_BOOST_TEST_CASE_HASH", "8.0")),
         MaxQueryTerms=int(os.getenv("ES_MAX_QUERY_TERMS", "50")),
@@ -341,7 +391,7 @@ def only_train(request: str) -> bool:
 def create_pool(
     app_config: ApplicationConfig, search_config: SearchConfig, services: list[str], workers: int, name: str
 ) -> TaskPool:
-    """Create the workers of a coordinator: processes, or one thread in debug mode."""
+    """Create the workers of a coordinator: processes, or the event loop in debug mode."""
     if app_config.debugMode:
         return InlinePool(app_config, search_config, set(services))
     return WorkerPool.of_workers(app_config, search_config, set(services), workers, name)
@@ -427,7 +477,7 @@ async def run(app_config: ApplicationConfig, coordinators: list[Coordinator]) ->
     :param app_config: Application configuration
     :param coordinators: Coordinators of the queues this instance handles
     """
-    health = HealthServer(app_config, coordinators, OpenSearchHealth(app_config))
+    health = HealthServer(app_config, coordinators, DbHealth.create(app_config))
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -457,7 +507,7 @@ def main() -> None:
         logger.error("Nothing to consume: both ANALYZER_WORKERS and ANALYZER_TRAIN_WORKERS are 0.")
         exit(1)
     if app_config.debugMode:
-        logger.warning("The application is running in DEBUG mode, processing will run in a thread.")
+        logger.warning("The application is running in DEBUG mode, processing will run on the event loop.")
     else:
         logger.info(
             "The application is running in PRODUCTION mode. "

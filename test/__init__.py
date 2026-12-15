@@ -15,10 +15,12 @@
 import os
 import random
 import string
-from typing import Any
+from typing import Any, AsyncIterable, AsyncIterator, Iterable, TypeVar
 
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.utils.file_utils import read_json_file
+
+T = TypeVar("T")
 
 DEFAULT_ES_CONFIG = ApplicationConfig(
     esHost="http://localhost:9200",
@@ -75,3 +77,22 @@ def read_file(folder: str, filename: str) -> str:
 
 def random_alphanumeric(num: int):
     return "".join(random.choices(string.ascii_letters + string.digits, k=num))
+
+
+async def async_iter(items: Iterable[T]) -> AsyncIterator[T]:
+    """Iterate the items asynchronously, as async generator methods return them.
+
+    :param items: The items to yield
+    :return: An async iterator over the items
+    """
+    for item in items:
+        yield item
+
+
+async def collect(iterable: AsyncIterable[T]) -> list[T]:
+    """Collect all items of an async iterable into a list.
+
+    :param iterable: The async iterable
+    :return: The list of its items
+    """
+    return [item async for item in iterable]

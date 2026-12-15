@@ -28,11 +28,13 @@ from app.commons.log_match import log_match_score
 from app.commons.model.clustering import ClusterLog, LaunchInfoForClustering
 from app.commons.model.db import Hit, InnerHit
 from app.commons.model.launch_objects import (
+    AnalyzerConf,
     Launch,
     SearchConfig,
     SearchLogs,
     TestItemInfo,
 )
+from app.commons.model.ml import ModelType
 from app.commons.model.test_item_index import LogData, TestItemIndexData
 from app.utils import text_processing
 
@@ -59,6 +61,13 @@ CLUSTER_MIN_TIME_DECAY_MULTIPLIER = 0.2
 LOG_INNER_HITS_PREFIX = "log_"
 INNER_HITS_SIZE = 3
 DEFAULT_ITEM_QUERY_SIZE = 20
+ANALYSIS_QUERY_SIZE = DEFAULT_ITEM_QUERY_SIZE * 3 // 2
+"""Number of Test Items an Auto-analysis query returns per request Test Item: "No Defect" Test Items are found along
+with the regular candidates and take their places in search results."""
+CLUSTER_QUERY_SIZE = 10
+"""Number of Test Items a clustering query returns."""
+CLUSTER_INNER_HITS_SIZE = 5
+"""Number of found logs a clustering query returns per Test Item."""
 MIN_TERMS_PER_LOG = 10
 
 # Boost ladder for search clauses. Values are relative to each other only: a clause boosted
@@ -282,6 +291,18 @@ def append_aa_ma_boosts(query: dict[str, Any], search_cfg: SearchConfig) -> None
         )
 
 
+def get_min_should_match(analyzer_config: AnalyzerConf, default: str) -> str:
+    """Get the minimum should match of the primary message field of a request's analyzer configuration.
+
+    :param analyzer_config: Analyzer configuration of the request
+    :param default: Value to use if the configuration does not set one
+    :return: Minimum should match, e.g. "80%"
+    """
+    if analyzer_config.minShouldMatch > 0:
+        return f"{analyzer_config.minShouldMatch}%"
+    return default
+
+
 def build_more_like_this_query(
     min_should_match: str,
     log_message,
@@ -385,6 +406,29 @@ def add_launch_name_and_id_boost(
 ) -> None:
     add_launch_id_boost(query, launch_id, launch_boost)
     add_launch_name_boost(query, launch_name, launch_boost)
+
+
+def add_training_launch_boosts(
+    query: dict[str, Any], model_type: ModelType, request_item: TestItemIndexData, launch_boost: float
+) -> None:
+    """Add the launch boosts production search uses, without its launch filtering.
+
+    Whether the current launch is excluded is decided by the analyzer mode at runtime only, so the training data keeps
+    Test Items of all launches.
+
+    :param query: Query to add boosts to
+    :param model_type: Type of the model trained
+    :param request_item: Request Test Item
+    :param launch_boost: Boost of the same launch name and ID
+    """
+    launch_name = request_item.launch_name or ""
+    launch_id = request_item.launch_id
+    if model_type is ModelType.suggestion:
+        add_launch_name_boost(query, launch_name, launch_boost)
+        if launch_boost:
+            add_launch_id_boost(query, launch_id, 1 / launch_boost)
+    else:
+        add_launch_name_and_id_boost(query, launch_name, launch_id, launch_boost)
 
 
 def add_constraints_for_launches_into_query(query: dict, launch: Launch, launch_boost: float) -> dict:
@@ -517,7 +561,13 @@ class ItemQueryBuilder(metaclass=ABCMeta):
         """
         ...
 
-    def _select_logs(self, request_item: TestItemIndexData, message_field: str) -> list[tuple[int, LogData]]:
+    def select_logs(self, request_item: TestItemIndexData, message_field: str) -> list[tuple[int, LogData]]:
+        """Select the request logs the query searches by: the last ones with a non-empty primary message field.
+
+        :param request_item: Request Test Item with logs
+        :param message_field: The primary message field
+        :return: Positions of the logs in `TestItemIndexData.logs` with the logs
+        """
         logs = [
             (log_index, log)
             for log_index, log in enumerate(request_item.logs or [])
@@ -534,9 +584,14 @@ class ItemQueryBuilder(metaclass=ABCMeta):
         :return: Positions of the logs in `TestItemIndexData.logs`
         """
         message_field = self.choose_message_field(number_of_log_lines)
-        return [log_index for log_index, _ in self._select_logs(request_item, message_field)]
+        return [log_index for log_index, _ in self.select_logs(request_item, message_field)]
 
-    def _get_terms_per_log(self, logs_number: int) -> int:
+    def get_terms_per_log(self, logs_number: int) -> int:
+        """Get the maximum number of message terms of one log, the terms budget of a query is shared by its logs.
+
+        :param logs_number: Number of logs the query searches by
+        :return: Maximum number of terms
+        """
         terms_share = self.search_cfg.ItemQueryTermsBudget // max(logs_number, 1)
         return max(MIN_TERMS_PER_LOG, min(self.search_cfg.MaxQueryTerms, terms_share))
 
@@ -653,10 +708,10 @@ class ItemQueryBuilder(metaclass=ABCMeta):
         :return: OpenSearch query, or an empty dict if the request Test Item has no logs to search by
         """
         message_field = self.choose_message_field(number_of_log_lines)
-        logs = self._select_logs(request_item, message_field)
+        logs = self.select_logs(request_item, message_field)
         if not logs:
             return {}
-        max_query_terms = self._get_terms_per_log(len(logs))
+        max_query_terms = self.get_terms_per_log(len(logs))
         log_clauses = [
             self._build_log_clause(log_index, log, message_field, min_should_match, max_query_terms)
             for log_index, log in logs
@@ -948,7 +1003,7 @@ def build_cluster_similar_items_query(
                 }
             },
             "inner_hits": {
-                "size": 5,
+                "size": CLUSTER_INNER_HITS_SIZE,
                 "_source": [f"{path}.{field}" for field in [log_id_field, *CLUSTER_LOG_FIELDS]],
             },
         }
@@ -963,7 +1018,7 @@ def build_cluster_similar_items_query(
     should.append({"term": {"launch_name": launch_info.launch.launchName}})
     query: dict[str, Any] = {
         "_source": ["launch_id", "launch_name", "test_item_id"],
-        "size": 10,
+        "size": CLUSTER_QUERY_SIZE,
         "query": {
             "bool": {
                 "filter": [{"exists": {"field": "issue_type"}}],

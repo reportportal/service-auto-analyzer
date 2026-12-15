@@ -55,7 +55,7 @@ def namespace_finder_service(mocked_object_saver: ObjectSaver) -> NamespaceFinde
 
 
 # noinspection PyUnresolvedReferences
-def test_update_chosen_namespaces_calls_correct_services(
+async def test_update_chosen_namespaces_calls_correct_services(
     namespace_finder_service: NamespaceFinderService, mocked_object_saver: ObjectSaver, test_launches: list[Launch]
 ) -> None:
     """Test that update_chosen_namespaces method calls internal services with correct arguments."""
@@ -63,7 +63,7 @@ def test_update_chosen_namespaces_calls_correct_services(
     expected_project_id = 123
 
     # Execute the method
-    namespace_finder_service.update_chosen_namespaces(test_launches)
+    await namespace_finder_service.update_chosen_namespaces(test_launches)
 
     # Verify the call sequence to object_saver
     mocked_object_saver.does_object_exists.assert_called_once()
@@ -112,7 +112,7 @@ def test_update_chosen_namespaces_calls_correct_services(
 
 
 # noinspection PyUnresolvedReferences
-def test_update_chosen_namespaces_with_existing_words(test_launches: list[Launch]) -> None:
+async def test_update_chosen_namespaces_with_existing_words(test_launches: list[Launch]) -> None:
     """Test update_chosen_namespaces when project already has existing unique words."""
     expected_project_id = 123
 
@@ -133,7 +133,7 @@ def test_update_chosen_namespaces_with_existing_words(test_launches: list[Launch
     service = NamespaceFinderService(APP_CONFIG, namespace_finder=namespace_finder)
 
     # Execute the method
-    service.update_chosen_namespaces(test_launches)
+    await service.update_chosen_namespaces(test_launches)
 
     # Verify get_project_object was called to load existing words
     mock_saver.get_project_object.assert_called_once()
@@ -156,7 +156,7 @@ def test_update_chosen_namespaces_with_existing_words(test_launches: list[Launch
 
 
 # noinspection PyUnresolvedReferences
-def test_update_chosen_namespaces_with_multiple_projects(test_launches: list[Launch]) -> None:
+async def test_update_chosen_namespaces_with_multiple_projects(test_launches: list[Launch]) -> None:
     """Test that update_chosen_namespaces only processes one project at a time."""
     # Create a fresh mock for this test
     mock_saver = mock.Mock(ObjectSaver)
@@ -173,7 +173,7 @@ def test_update_chosen_namespaces_with_multiple_projects(test_launches: list[Lau
     service = NamespaceFinderService(APP_CONFIG, namespace_finder=namespace_finder)
 
     # Execute with launches from different projects
-    service.update_chosen_namespaces([launch1, launch2])
+    await service.update_chosen_namespaces([launch1, launch2])
 
     # Verify that only one project was processed (the last one in the list)
     # This is based on the implementation where prepare_log_words returns the last project
@@ -183,12 +183,12 @@ def test_update_chosen_namespaces_with_multiple_projects(test_launches: list[Lau
 
 
 # noinspection PyUnresolvedReferences
-def test_update_chosen_namespaces_with_empty_launches(
+async def test_update_chosen_namespaces_with_empty_launches(
     namespace_finder_service: NamespaceFinderService, mocked_object_saver: ObjectSaver
 ) -> None:
     """Test update_chosen_namespaces with empty launches list."""
     # Execute with empty list
-    namespace_finder_service.update_chosen_namespaces([])
+    await namespace_finder_service.update_chosen_namespaces([])
 
     # Verify that no object_saver methods were called
     mocked_object_saver.does_object_exists.assert_not_called()

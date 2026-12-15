@@ -15,6 +15,11 @@
 """Pytest configuration and hooks."""
 
 import inspect
+from typing import Iterator
+
+import pytest
+
+from app.storage import object_saver
 
 
 def pytest_pycollect_makeitem(collector, name, obj):
@@ -30,3 +35,10 @@ def pytest_pycollect_makeitem(collector, name, obj):
             return []
     # Return None to let pytest continue with default behavior
     return None
+
+
+@pytest.fixture(autouse=True)
+def fresh_storages() -> Iterator[None]:
+    """Every test gets storages of its own: object savers of a process share them by configuration."""
+    yield
+    object_saver._STORAGES.clear()

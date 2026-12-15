@@ -111,7 +111,7 @@ def delete_clean_index_service(
     )
 
 
-def test_delete_logs_calls_correct_services(
+async def test_delete_logs_calls_correct_services(
     clean_index_service: CleanIndexService,
     mocked_db_access: mock.Mock,
 ) -> None:
@@ -120,7 +120,7 @@ def test_delete_logs_calls_correct_services(
     test_log_ids = [1, 2, 3, 4, 5]
     clean_index = DeleteLogsRequest(ids=test_log_ids, project=test_project_id)
 
-    result = int(payload(clean_index_service.delete_logs(clean_index)))
+    result = int(payload(await clean_index_service.delete_logs(clean_index)))
 
     assert result == 5, "delete_logs should return the success count from DbAccess"
     mocked_db_access.delete_logs_by_ids.assert_called_once_with(
@@ -128,7 +128,7 @@ def test_delete_logs_calls_correct_services(
     )
 
 
-def test_delete_test_items_calls_correct_services(
+async def test_delete_test_items_calls_correct_services(
     clean_index_service: CleanIndexService,
     mocked_db_access: mock.Mock,
 ) -> None:
@@ -137,7 +137,7 @@ def test_delete_test_items_calls_correct_services(
     test_item_ids: list[int | str] = [10, 20, 30]
     remove_items_info = DeleteTestItemsRequest(project=test_project_id, itemsToDelete=test_item_ids)
 
-    result = int(payload(clean_index_service.delete_test_items(remove_items_info)))
+    result = int(payload(await clean_index_service.delete_test_items(remove_items_info)))
 
     assert result == 5, "delete_test_items should return the number of deleted logs"
     mocked_db_access.delete_test_items.assert_called_once_with(
@@ -145,7 +145,7 @@ def test_delete_test_items_calls_correct_services(
     )
 
 
-def test_delete_launches_calls_correct_services(
+async def test_delete_launches_calls_correct_services(
     clean_index_service: CleanIndexService,
     mocked_db_access: mock.Mock,
 ) -> None:
@@ -154,7 +154,7 @@ def test_delete_launches_calls_correct_services(
     test_launch_ids: list[int | str] = [100, 200]
     launch_remove_info = DeleteLaunchesRequest(project=test_project_id, launch_ids=test_launch_ids)
 
-    result = int(payload(clean_index_service.delete_launches(launch_remove_info)))
+    result = int(payload(await clean_index_service.delete_launches(launch_remove_info)))
 
     assert result == 5, "delete_launches should return the number of deleted logs"
     mocked_db_access.delete_by_launch_ids.assert_called_once_with(
@@ -162,7 +162,7 @@ def test_delete_launches_calls_correct_services(
     )
 
 
-def test_remove_by_launch_start_time_calls_correct_services(
+async def test_remove_by_launch_start_time_calls_correct_services(
     clean_index_service: CleanIndexService,
     mocked_db_access: mock.Mock,
 ) -> None:
@@ -176,13 +176,13 @@ def test_remove_by_launch_start_time_calls_correct_services(
         interval_end_date=end_date,
     )
 
-    result = int(payload(clean_index_service.remove_by_launch_start_time(remove_by_launch_start_time_info)))
+    result = int(payload(await clean_index_service.remove_by_launch_start_time(remove_by_launch_start_time_info)))
 
     assert result == 5, "remove_by_launch_start_time should return the number of deleted logs"
     mocked_db_access.delete_by_launch_start_time_range.assert_called_once_with(test_project_id, start_date, end_date)
 
 
-def test_remove_by_log_time_calls_correct_services(
+async def test_remove_by_log_time_calls_correct_services(
     clean_index_service: CleanIndexService,
     mocked_db_access: mock.Mock,
 ) -> None:
@@ -196,13 +196,13 @@ def test_remove_by_log_time_calls_correct_services(
         interval_end_date=end_date,
     )
 
-    result = int(payload(clean_index_service.remove_by_log_time(remove_by_log_time_info)))
+    result = int(payload(await clean_index_service.remove_by_log_time(remove_by_log_time_info)))
 
     assert result == 5, "remove_by_log_time should return the number of deleted logs"
     mocked_db_access.delete_by_log_time_range.assert_called_once_with(test_project_id, start_date, end_date)
 
 
-def test_delete_logs_with_empty_list(
+async def test_delete_logs_with_empty_list(
     clean_index_service: CleanIndexService,
     mocked_db_access: mock.Mock,
 ) -> None:
@@ -212,13 +212,13 @@ def test_delete_logs_with_empty_list(
     test_project_id = 999
     clean_index = DeleteLogsRequest(ids=[], project=test_project_id)
 
-    result = int(payload(clean_index_service.delete_logs(clean_index)))
+    result = int(payload(await clean_index_service.delete_logs(clean_index)))
 
     assert result == 0
     mocked_db_access.delete_logs_by_ids.assert_called_once_with(test_project_id, [])
 
 
-def test_delete_test_items_with_different_project(
+async def test_delete_test_items_with_different_project(
     clean_index_service: CleanIndexService,
     mocked_db_access: mock.Mock,
 ) -> None:
@@ -226,19 +226,19 @@ def test_delete_test_items_with_different_project(
     test_project_id = 111
     remove_items_info = DeleteTestItemsRequest(project=test_project_id, itemsToDelete=[1, 2, 3])
 
-    result = int(payload(clean_index_service.delete_test_items(remove_items_info)))
+    result = int(payload(await clean_index_service.delete_test_items(remove_items_info)))
 
     assert result == 5
     mocked_db_access.delete_test_items.assert_called_once_with(test_project_id, ["1", "2", "3"])
 
 
-def test_delete_index_calls_correct_services(
+async def test_delete_index_calls_correct_services(
     delete_clean_index_service: CleanIndexService, mocked_object_saver: mock.Mock, mocked_db_access: mock.Mock
 ) -> None:
     """Test that delete_index method calls internal services with correct arguments."""
     test_project_id = 123
 
-    result = int(payload(delete_clean_index_service.delete_index(test_project_id)))
+    result = int(payload(await delete_clean_index_service.delete_index(test_project_id)))
 
     assert result == 1, "delete_index should return 1 on success"
     mocked_db_access.delete_index.assert_called_once_with(test_project_id)
@@ -273,12 +273,12 @@ def test_delete_index_calls_correct_services(
     assert len(remove_folder_objects_calls) == 3, "ModelChooser should remove custom models"
 
 
-def test_delete_index_with_different_project_id(
+async def test_delete_index_with_different_project_id(
     delete_clean_index_service: CleanIndexService, mocked_db_access: mock.Mock
 ) -> None:
     """Test delete_index with different project IDs"""
     test_project_id = 456
-    result = int(payload(delete_clean_index_service.delete_index(test_project_id)))
+    result = int(payload(await delete_clean_index_service.delete_index(test_project_id)))
 
     assert result == 1
     mocked_db_access.delete_index.assert_called_once_with(test_project_id)

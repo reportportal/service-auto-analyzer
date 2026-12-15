@@ -12,8 +12,8 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
+import asyncio
 import json
-import time
 from typing import Any, Optional
 
 from app.commons import logging, model_chooser
@@ -22,7 +22,7 @@ from app.commons.model.clustering import LaunchInfoForClustering
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig, SuggestAnalysisResult
 from app.commons.model.processing import Reply, to_json_list
 from app.db.db_access import DbAccess
-from app.db.os_db_access import OsDbAccess
+from app.db.db_access_factory import create_db_access
 from app.service.auto_analyzer_service import AutoAnalyzerService
 from app.service.clean_index_service import CleanIndexService
 from app.service.cluster_service import ClusterService
@@ -32,6 +32,7 @@ from app.service.retraining_service import RetrainingService
 from app.service.search_service import SearchService
 from app.service.suggest_patterns_service import SuggestPatternsService
 from app.service.suggest_service import SuggestService
+from app.storage.object_saver import close_storages
 
 LOGGER = logging.getLogger("analyzerApp.processor")
 
@@ -103,28 +104,44 @@ def same_data(data: Any) -> Any:
     return data
 
 
-def raise_exception(message: str) -> None:
-    """Function to raise an exception with a given message"""
-    raise RuntimeError(message)
+async def fail(data: Any) -> None:
+    """Test route: fail with the request body in the message."""
+    raise RuntimeError(f"Intentional failure for testing purposes: {data}")
 
 
-def log_suggest_info_index_warning(s: list[SuggestAnalysisResult]) -> list[Reply]:
+async def sleep(seconds: Any) -> None:
+    """Test route: wait for the given number of seconds."""
+    await asyncio.sleep(seconds)
+
+
+# Route handlers are awaited by `ServiceProcessor.process`, so the ones without I/O are async too
+
+
+async def log_remove_models_warning(data: Any) -> None:  # NOSONAR
+    LOGGER.warning(f"Deprecated 'remove_models' route called with {json.dumps(data)}")
+
+
+async def log_get_model_info_warning(data: Any) -> None:  # NOSONAR
+    LOGGER.warning(f"Deprecated 'get_model_info' route called with {json.dumps(data)}")
+
+
+async def log_suggest_info_index_warning(s: list[SuggestAnalysisResult]) -> list[Reply]:  # NOSONAR
     json_str = to_json_list(s)
-    LOGGER.warning("Deprecated 'index_suggest_info' route called with: " + json_str)
+    LOGGER.warning(f"Deprecated 'index_suggest_info' route called with: {json_str}")
     return [Reply(json.dumps({}))]
 
 
-def log_suggest_info_remove_warning(s: int) -> list[Reply]:
+async def log_suggest_info_remove_warning(s: int) -> list[Reply]:  # NOSONAR
     LOGGER.warning(f"Deprecated 'remove_suggest_info' route called with: {s}")
     return [Reply(str(s))]
 
 
-def log_suggest_info_update_warning(s: Any) -> list[Reply]:
+async def log_suggest_info_update_warning(s: Any) -> list[Reply]:  # NOSONAR
     LOGGER.warning(f"Deprecated 'update_suggest_info' route called with: {json.dumps(s)}")
     return [Reply(json.dumps(1))]
 
 
-def echo(data: Any) -> list[Reply]:
+async def echo(data: Any) -> list[Reply]:  # NOSONAR
     """Test route: reply with the request body."""
     return [Reply(str(data))]
 
@@ -219,19 +236,15 @@ class ServiceProcessor:
             "prepare_data_func": same_data,
         },
         "remove_models": {
-            "handler": lambda _: lambda x: LOGGER.warning(
-                f"Deprecated 'remove_models' route called with {json.dumps(x)}"
-            ),
+            "handler": lambda _: log_remove_models_warning,
             "prepare_data_func": same_data,
         },
         "get_model_info": {
-            "handler": lambda _: lambda x: LOGGER.warning(
-                f"Deprecated 'get_model_info' route called with {json.dumps(x)}"
-            ),
+            "handler": lambda _: log_get_model_info_warning,
             "prepare_data_func": same_data,
         },
         "noop_sleep": {
-            "handler": lambda _: lambda x: time.sleep(x),
+            "handler": lambda _: sleep,
             "prepare_data_func": same_data,
         },
         "noop_echo": {
@@ -239,7 +252,7 @@ class ServiceProcessor:
             "prepare_data_func": same_data,
         },
         "noop_fail": {
-            "handler": lambda _: lambda x: raise_exception("Intentional failure for testing purposes: " + str(x)),
+            "handler": lambda _: fail,
             "prepare_data_func": same_data,
         },
     }
@@ -259,6 +272,25 @@ class ServiceProcessor:
         # Define routing configuration for different queue types
         self._routing_config = self._build_routing_config(services_to_init)
 
+    @classmethod
+    async def create(
+        cls, app_config: ApplicationConfig, search_config: SearchConfig, services_to_init: Optional[set[str]] = None
+    ) -> "ServiceProcessor":
+        """Create the processor with its services, on the event loop the processor will run on.
+
+        :param app_config: Application configuration object
+        :param search_config: Search configuration object
+        :param services_to_init: Set of service names to initialize. If None, all services are initialized.
+        :return: The processor
+        """
+        return cls(app_config, search_config, services_to_init=services_to_init)
+
+    async def aclose(self) -> None:
+        """Release the connections of the data access and of the storages."""
+        if self._db_access is not None:
+            await self._db_access.aclose()
+        await close_storages()
+
     @property
     def model_chooser(self) -> model_chooser.ModelChooser:
         chooser = self._model_chooser
@@ -273,7 +305,7 @@ class ServiceProcessor:
         cache for all of them."""
         db_access = self._db_access
         if db_access is None:
-            db_access = OsDbAccess(self.app_config, self.search_config)
+            db_access = create_db_access(self.app_config, self.search_config)
             self._db_access = db_access
         return db_access
 
@@ -310,7 +342,7 @@ class ServiceProcessor:
         LOGGER.debug(f"Routing configuration built: {config.keys()}")
         return config
 
-    def process(self, routing_key: str, body: Any) -> Optional[list[Reply]]:
+    async def process(self, routing_key: str, body: Any) -> Optional[list[Reply]]:
         """Process request based on routing key and body data.
 
         :param routing_key: Routing key of the request
@@ -330,6 +362,6 @@ class ServiceProcessor:
                 LOGGER.exception("Failed to prepare message body", exc_info=exc)
                 return None
 
-        replies: Optional[list[Reply]] = request_processor(message)
+        replies: Optional[list[Reply]] = await request_processor(message)
         LOGGER.debug("Finished processing request")
         return replies

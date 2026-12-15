@@ -104,9 +104,11 @@ class OpenDalClient(BlobStorage):
     """
 
     _default_bucket: str
-    _operator: opendal.Operator
+    _operator: opendal.AsyncOperator
 
-    def __init__(self, app_config: ApplicationConfig, operator: opendal.Operator | None = None) -> None:
+    def __init__(
+        self, app_config: ApplicationConfig, operator: opendal.Operator | opendal.AsyncOperator | None = None
+    ) -> None:
         """Create OpenDAL client.
 
         :param app_config: the application configuration
@@ -114,11 +116,13 @@ class OpenDalClient(BlobStorage):
         """
         super().__init__(app_config)
         self._default_bucket = app_config.datastoreDefaultBucketName
-        if operator is not None:
+        if isinstance(operator, opendal.Operator):
+            self._operator = operator.to_async_operator()
+        elif operator is not None:
             self._operator = operator
         else:
             scheme, options = build_operator_config(app_config)
-            self._operator = opendal.Operator(scheme, **options)
+            self._operator = opendal.AsyncOperator(scheme, **options)
             LOGGER.debug(f'OpenDAL client initialized with scheme "{scheme}" for type "{app_config.datastoreType}"')
 
     def _get_key(self, bucket: str, object_name: str) -> str:
@@ -136,42 +140,42 @@ class OpenDalClient(BlobStorage):
             return unify_path_separator(object_name)
         return unify_path_separator(os.path.join(project_name, object_name))
 
-    def remove_project_objects(self, bucket: str, object_names: list[str]) -> None:
+    async def remove_project_objects(self, bucket: str, object_names: list[str]) -> None:
         for object_name in object_names:
             key = self._get_key(bucket, object_name)
             try:
-                self._operator.delete(key)
+                await self._operator.delete(key)
             except OPENDAL_ERRORS as exc:
                 LOGGER.warning(f'Failed to delete object "{key}": {exc}')
 
-    def put_project_object(self, data: Any, bucket: str, object_name: str, using_json: bool = False) -> None:
+    async def put_project_object(self, data: Any, bucket: str, object_name: str, using_json: bool = False) -> None:
         key = self._get_key(bucket, object_name)
         data_to_save, content_type = self.serialize_data(data, using_json)
-        self._operator.write(key, data_to_save, content_type=content_type)
+        await self._operator.write(key, data_to_save, content_type=content_type)
         LOGGER.debug(f'Saved with path "{key}": {data}')
 
-    def get_project_object(self, bucket: str, object_name: str, using_json: bool = False) -> object | None:
+    async def get_project_object(self, bucket: str, object_name: str, using_json: bool = False) -> object | None:
         key = self._get_key(bucket, object_name)
         try:
-            data = self._operator.read(key)
+            data = await self._operator.read(key)
         except OPENDAL_ERRORS as exc:
             raise ValueError(f'Unable to get file with path "{key}"', exc)
         return self.deserialize_data(bytes(data), using_json)
 
-    def does_object_exists(self, bucket: str, object_name: str) -> bool:
+    async def does_object_exists(self, bucket: str, object_name: str) -> bool:
         key = self._get_key(bucket, object_name)
         try:
-            self._operator.stat(key)
+            await self._operator.stat(key)
         except opendal_exceptions.NotFound:
             return False
         return True
 
-    def get_folder_objects(self, bucket: str, folder: str) -> list[str]:
+    async def get_folder_objects(self, bucket: str, folder: str) -> list[str]:
         path = self._get_key(bucket, folder)
         prefix = self.get_prefix(path)
         object_names = set()
         try:
-            for entry in self._operator.list(prefix):
+            async for entry in await self._operator.list(prefix):
                 if entry.path == prefix:
                     continue
                 object_names.add(self.extract_object_name(entry.path, folder, path))
@@ -180,16 +184,16 @@ class OpenDalClient(BlobStorage):
             return []
         return sorted(object_names)
 
-    def remove_folder_objects(self, bucket: str, folder: str) -> bool:
+    async def remove_folder_objects(self, bucket: str, folder: str) -> bool:
         path = self._get_key(bucket, folder)
         prefix = self.get_prefix(path)
         result = False
         try:
-            for entry in self._operator.list(prefix, recursive=True):
+            async for entry in await self._operator.list(prefix, recursive=True):
                 if entry.path.endswith(PATH_SEPARATOR):
                     # Skip folders (and folder markers), only objects are removed
                     continue
-                self._operator.delete(entry.path)
+                await self._operator.delete(entry.path)
                 result = True
         except OPENDAL_ERRORS as exc:
             LOGGER.warning(f'Failed to remove folder objects with prefix "{prefix}": {exc}')

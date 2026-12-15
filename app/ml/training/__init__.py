@@ -15,6 +15,7 @@
 """Common package for ML Model training code."""
 
 import dataclasses
+import os
 import random
 from collections import defaultdict
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ from typing import Generic, Optional, TypeVar
 
 from app.commons import logging
 from app.commons.model.test_item_index import TestItemHistoryData
+from app.ml.models import MlModel
 from app.utils import utils
 from app.utils.utils import normalize_issue_type
 
@@ -35,6 +37,17 @@ MAX_HISTORY_NEGATIVES = 2
 DUE_PROPORTION = 0.2
 
 T = TypeVar("T")
+
+
+def get_model_folder_name(model: Optional[MlModel]) -> str:
+    """Get the folder name of a model for training statistics.
+
+    :param model: The model, custom or global
+    :return: The folder name, or an empty string if there is no model
+    """
+    if model is None:
+        return ""
+    return os.path.basename(model.path.strip("/").strip("\\"))
 
 
 @dataclass(frozen=True)

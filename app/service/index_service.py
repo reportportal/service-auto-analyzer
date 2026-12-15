@@ -24,7 +24,7 @@ from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.processing import Reply, ReplyType
 from app.commons.model.test_item_index import TestItemHistoryData, TestItemIndexData
 from app.db.db_access import DbAccess
-from app.db.os_db_access import OsDbAccess
+from app.db.db_access_factory import create_db_access
 
 LOGGER = logging.getLogger("analyzerApp.indexService")
 
@@ -70,12 +70,12 @@ class IndexService:
         """Initialize IndexService
 
         :param app_config: Application configuration object
-        :param db_access: Optional data access. If not provided, an OpenSearch one will be created.
+        :param db_access: Optional data access. If not provided, one of the configured database is created.
         """
         self.app_config = app_config
-        self.db_access = db_access or OsDbAccess(self.app_config)
+        self.db_access = db_access or create_db_access(self.app_config)
 
-    def index_logs(self, launches: list[Launch]) -> Optional[list[Reply]]:
+    async def index_logs(self, launches: list[Launch]) -> Optional[list[Reply]]:
         """Index launches grouped by project using Test Item-centric documents.
 
         :param launches: Launches to index
@@ -111,7 +111,7 @@ class IndexService:
         any_errors = False
 
         for project_id, test_items in project_test_items.items():
-            response = self.db_access.index_test_items(project_id, test_items)
+            response = await self.db_access.index_test_items(project_id, test_items)
             indexed_count += response.took  # `took` holds the number of indexed documents
             any_errors = any_errors or response.errors
 
@@ -150,7 +150,7 @@ class IndexService:
                 }
         return normalized
 
-    def defect_update(self, defect_update_info: DefectUpdate) -> list[Reply]:
+    async def defect_update(self, defect_update_info: DefectUpdate) -> list[Reply]:
         """Update defect types and issue history for provided test items.
 
         Updates are sent for all requested Test Items without checking first which of them are indexed: a script update
@@ -181,7 +181,7 @@ class IndexService:
         failed_test_items: set[str] = set()
         defect_num = 0
         if history_updates:
-            response = self.db_access.update_issue_history(project_id, history_updates)
+            response = await self.db_access.update_issue_history(project_id, history_updates)
             defect_num = response.took
             if response.errors and not response.failed_ids:
                 # The whole request failed, e.g. the index does not exist, so nothing was updated

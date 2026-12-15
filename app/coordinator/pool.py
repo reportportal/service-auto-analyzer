@@ -259,7 +259,10 @@ class WorkerPool(TaskPool):
 
 
 class InlinePool(TaskPool):
-    """One worker thread in the coordinator process, for debugging. A running task can't be stopped."""
+    """One worker on the event loop of the coordinator, for debugging. A running task can't be stopped.
+
+    CPU work of a task blocks the loop, so the health endpoint and AMQP heartbeats wait for it; awaited I/O doesn't.
+    """
 
     _app_config: ApplicationConfig
     _search_config: SearchConfig
@@ -293,12 +296,12 @@ class InlinePool(TaskPool):
         # Imported here: the services pull in the ML libraries, which only the debug mode loads into this process
         from app.service.processor import ServiceProcessor
 
-        self._processor = await asyncio.to_thread(
-            ServiceProcessor, self._app_config, self._search_config, services_to_init=self._init_services
+        self._processor = await ServiceProcessor.create(
+            self._app_config, self._search_config, services_to_init=self._init_services
         )
 
     async def _run(self, slot: WorkerSlot, item: ProcessingItem) -> None:
-        result = await asyncio.to_thread(Worker.process, item, self._processor)
+        result = await Worker.process(item, self._processor)
         self._on_result(slot, result)
 
     def has_idle(self) -> bool:
@@ -321,3 +324,10 @@ class InlinePool(TaskPool):
     async def shutdown(self) -> None:
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
+        processor = self._processor
+        if processor is not None:
+            self._processor = None
+            try:
+                await processor.aclose()
+            except Exception as exc:
+                LOGGER.exception("Failed to close processor resources", exc_info=exc)

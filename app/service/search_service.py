@@ -24,7 +24,7 @@ from app.commons.model.launch_objects import (
 from app.commons.model.processing import Reply, to_json_list
 from app.commons.model.test_item_index import LogData, TestItemIndexData
 from app.db.db_access import DbAccess
-from app.db.os_db_access import OsDbAccess
+from app.db.db_access_factory import create_db_access
 from app.utils import text_processing, utils
 
 LOGGER = logging.getLogger("analyzerApp.searchService")
@@ -62,21 +62,21 @@ class SearchService:
 
         :param app_config: Application configuration object
         :param search_cfg: Search configuration object
-        :param db_access: Optional data access. If not provided, an OpenSearch one will be created.
+        :param db_access: Optional data access. If not provided, one of the configured database is created.
         """
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
+        self.db_access = db_access or create_db_access(self.app_config, self.search_cfg)
 
-    def search_logs(self, search_req: SearchLogs) -> list[Reply]:
+    async def search_logs(self, search_req: SearchLogs) -> list[Reply]:
         """Search for logs similar to the given logs.
 
         :param search_req: The search request
         :return: The reply with the found logs
         """
-        return [Reply(to_json_list(self._search_logs(search_req)))]
+        return [Reply(to_json_list(await self._search_logs(search_req)))]
 
-    def _search_logs(self, search_req: SearchLogs) -> list[SearchLogInfo]:
+    async def _search_logs(self, search_req: SearchLogs) -> list[SearchLogInfo]:
         """Get all logs similar to given logs"""
         LOGGER.info(f"Started searching for test item with id: {search_req.itemId}")
         LOGGER.debug(f"Started searching by request: {search_req.model_dump_json()}")
@@ -85,7 +85,7 @@ class SearchService:
         if not log_messages:
             return []
 
-        search_results = self.db_access.search_for_similar_logs(search_req, log_messages)
+        search_results = await self.db_access.search_for_similar_logs(search_req, log_messages)
         if not search_results:
             return []
 

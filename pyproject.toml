@@ -14,3 +14,9 @@ required_plugins = "pytest-cov"
 testpaths = ["test"]
 timeout = 60
 asyncio_default_fixture_loop_scope = "function"
+asyncio_mode = "auto"
+# A coroutine which is never awaited is a bug: fail instead of warning
+filterwarnings = [
+    "error:coroutine .* was never awaited:RuntimeWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+]

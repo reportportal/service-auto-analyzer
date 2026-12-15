@@ -136,6 +136,11 @@ class BoostingFeaturizer:
         Features depend on the found Test Items only, never on their order in search results: the order is decided by
         a search engine, and training data can not reproduce it for negative cases.
 
+        New features can only be appended, with new IDs; existing features are never deleted, and their IDs are never
+        reused for other features. Stored global and custom models refer to features by ID, and a model training
+        validates the baseline model with its own features gathered by this featurizer, see
+        `app.ml.training.train_analysis_model.get_data_feature_ids`.
+
         :param config: Featurizer configuration
         :param defect_type_model: Defect Type model for the Defect Type feature
         :param calculator: Text similarity calculator

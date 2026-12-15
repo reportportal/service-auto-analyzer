@@ -67,7 +67,9 @@ def search_service(mocked_db_access: mock.Mock) -> SearchService:
     return SearchService(APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access=mocked_db_access)
 
 
-def test_search_logs_passes_prepared_messages(search_service: SearchService, mocked_db_access: mock.Mock) -> None:
+async def test_search_logs_passes_prepared_messages(
+    search_service: SearchService, mocked_db_access: mock.Mock
+) -> None:
     search_request = SearchLogs(
         launchId=1001,
         launchName="Test Launch",
@@ -81,7 +83,7 @@ def test_search_logs_passes_prepared_messages(search_service: SearchService, moc
 
     mocked_db_access.search_for_similar_logs.return_value = []
 
-    result = reply_models(search_service.search_logs(search_request), SearchLogInfo)
+    result = reply_models(await search_service.search_logs(search_request), SearchLogInfo)
 
     mocked_db_access.search_for_similar_logs.assert_called_once_with(
         search_request, ["login failed error", "database timeout error"]
@@ -89,7 +91,7 @@ def test_search_logs_passes_prepared_messages(search_service: SearchService, moc
     assert result == []
 
 
-def test_search_logs_does_not_search_without_messages(
+async def test_search_logs_does_not_search_without_messages(
     search_service: SearchService, mocked_db_access: mock.Mock
 ) -> None:
     search_request = SearchLogs(
@@ -103,13 +105,15 @@ def test_search_logs_does_not_search_without_messages(
         logLines=5,
     )
 
-    result = reply_models(search_service.search_logs(search_request), SearchLogInfo)
+    result = reply_models(await search_service.search_logs(search_request), SearchLogInfo)
 
     mocked_db_access.search_for_similar_logs.assert_not_called()
     assert result == []
 
 
-def test_search_logs_filters_and_returns_best_log(search_service: SearchService, mocked_db_access: mock.Mock) -> None:
+async def test_search_logs_filters_and_returns_best_log(
+    search_service: SearchService, mocked_db_access: mock.Mock
+) -> None:
     analyzer_config = AnalyzerConf(searchLogsMinShouldMatch=30)
     search_request = SearchLogs(
         launchId=1001,
@@ -148,7 +152,7 @@ def test_search_logs_filters_and_returns_best_log(search_service: SearchService,
         ]
     )
 
-    result = reply_models(search_service.search_logs(search_request), SearchLogInfo)
+    result = reply_models(await search_service.search_logs(search_request), SearchLogInfo)
 
     assert len(result) == 1
     assert result[0].testItemId == 3001
@@ -156,7 +160,7 @@ def test_search_logs_filters_and_returns_best_log(search_service: SearchService,
     assert result[0].matchScore == 100
 
 
-def test_search_logs_filters_by_potential_status_codes(
+async def test_search_logs_filters_by_potential_status_codes(
     search_service: SearchService, mocked_db_access: mock.Mock
 ) -> None:
     analyzer_config = AnalyzerConf(searchLogsMinShouldMatch=30)
@@ -198,7 +202,7 @@ def test_search_logs_filters_by_potential_status_codes(
         ]
     )
 
-    result = reply_models(search_service.search_logs(search_request), SearchLogInfo)
+    result = reply_models(await search_service.search_logs(search_request), SearchLogInfo)
 
     assert {item.testItemId for item in result} == {3001, 3002}
     assert {item.logId for item in result} == {701, 702}
@@ -227,7 +231,9 @@ def _hit(test_item_id: str, log_id: str, message: str, codes: str) -> "Hit[TestI
     return Hit[TestItemIndexData].from_dict({"_index": "rp_123", "_id": test_item_id, "_source": item.model_dump()})
 
 
-def test_search_logs_rejects_inverted_status_codes(search_service: SearchService, mocked_db_access: mock.Mock) -> None:
+async def test_search_logs_rejects_inverted_status_codes(
+    search_service: SearchService, mocked_db_access: mock.Mock
+) -> None:
     """'expected 400, but was 401' is a different failure from its inverse, despite equal codes."""
     request = _search_request(["expected status code 400, but was 401"])
     mocked_db_access.search_for_similar_logs.return_value = list(
@@ -237,12 +243,12 @@ def test_search_logs_rejects_inverted_status_codes(search_service: SearchService
         ]
     )
 
-    result = reply_models(search_service.search_logs(request), SearchLogInfo)
+    result = reply_models(await search_service.search_logs(request), SearchLogInfo)
 
     assert {item.testItemId for item in result} == {3001}
 
 
-def test_search_logs_keeps_repeated_status_codes_distinct(
+async def test_search_logs_keeps_repeated_status_codes_distinct(
     search_service: SearchService, mocked_db_access: mock.Mock
 ) -> None:
     """'expected 400, but was 400' stores two codes and must not match a single one."""
@@ -254,12 +260,14 @@ def test_search_logs_keeps_repeated_status_codes_distinct(
         ]
     )
 
-    result = reply_models(search_service.search_logs(request), SearchLogInfo)
+    result = reply_models(await search_service.search_logs(request), SearchLogInfo)
 
     assert {item.testItemId for item in result} == {3001}
 
 
-def test_search_logs_all_messages_should_match(search_service: SearchService, mocked_db_access: mock.Mock) -> None:
+async def test_search_logs_all_messages_should_match(
+    search_service: SearchService, mocked_db_access: mock.Mock
+) -> None:
     analyzer_config = AnalyzerConf(searchLogsMinShouldMatch=30, allMessagesShouldMatch=True)
     search_request = SearchLogs(
         launchId=1001,
@@ -295,7 +303,7 @@ def test_search_logs_all_messages_should_match(search_service: SearchService, mo
         ]
     )
 
-    result = reply_models(search_service.search_logs(search_request), SearchLogInfo)
+    result = reply_models(await search_service.search_logs(search_request), SearchLogInfo)
 
     assert len(result) == 1
     assert result[0].testItemId == 3001

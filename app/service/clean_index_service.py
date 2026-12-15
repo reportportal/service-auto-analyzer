@@ -29,7 +29,7 @@ from app.commons.model_chooser import ModelChooser
 from app.commons.namespace_finder import NamespaceFinder
 from app.commons.trigger_manager import TriggerManager
 from app.db.db_access import DbAccess
-from app.db.os_db_access import OsDbAccess
+from app.db.db_access_factory import create_db_access
 
 LOGGER = logging.getLogger("analyzerApp.cleanIndexService")
 
@@ -55,7 +55,7 @@ class CleanIndexService:
 
         :param app_config: Application configuration object
         :param search_cfg: Optional search configuration object required for delete_index
-        :param db_access: Optional data access. If not provided, an OpenSearch one will be created.
+        :param db_access: Optional data access. If not provided, one of the configured database is created.
         :param namespace_finder: Optional NamespaceFinder instance for namespace cleanup.
         :param trigger_manager: Optional TriggerManager instance for trigger cleanup.
         :param model_chooser: Optional ModelChooser instance for model cleanup.
@@ -63,62 +63,62 @@ class CleanIndexService:
         self.model_chooser = model_chooser
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
+        self.db_access = db_access or create_db_access(self.app_config, self.search_cfg)
         self.namespace_finder = namespace_finder or NamespaceFinder(self.app_config)
         self.trigger_manager = trigger_manager or TriggerManager(
             model_chooser, app_config=self.app_config, search_cfg=self.search_cfg, db_access=self.db_access
         )
 
-    def delete_logs(self, clean_index: DeleteLogsRequest) -> list[Reply]:
+    async def delete_logs(self, clean_index: DeleteLogsRequest) -> list[Reply]:
         LOGGER.info("Started cleaning index")
         t_start = monotonic()
         log_ids = [str(log_id) for log_id in clean_index.ids]
-        deleted_logs_cnt = self.db_access.delete_logs_by_ids(clean_index.project, log_ids)
+        deleted_logs_cnt = await self.db_access.delete_logs_by_ids(clean_index.project, log_ids)
         LOGGER.info("Finished cleaning index %.2f s", monotonic() - t_start)
         return [Reply(str(deleted_logs_cnt))]
 
-    def delete_test_items(self, remove_items_info: DeleteTestItemsRequest) -> list[Reply]:
+    async def delete_test_items(self, remove_items_info: DeleteTestItemsRequest) -> list[Reply]:
         LOGGER.info("Started removing test items")
         t_start = monotonic()
         test_item_ids = [str(test_item_id) for test_item_id in remove_items_info.itemsToDelete]
-        deleted_logs_cnt = self.db_access.delete_test_items(remove_items_info.project, test_item_ids)
+        deleted_logs_cnt = await self.db_access.delete_test_items(remove_items_info.project, test_item_ids)
         LOGGER.info("Finished removing test items %.2f s", monotonic() - t_start)
         return [Reply(str(deleted_logs_cnt))]
 
-    def delete_launches(self, launch_remove_info: DeleteLaunchesRequest) -> list[Reply]:
+    async def delete_launches(self, launch_remove_info: DeleteLaunchesRequest) -> list[Reply]:
         LOGGER.info("Started removing launches")
         t_start = monotonic()
         launch_ids = [str(launch_id) for launch_id in launch_remove_info.launch_ids]
-        deleted_logs_cnt = self.db_access.delete_by_launch_ids(launch_remove_info.project, launch_ids)
+        deleted_logs_cnt = await self.db_access.delete_by_launch_ids(launch_remove_info.project, launch_ids)
         LOGGER.info("Finished removing launches %.2f s", monotonic() - t_start)
         return [Reply(str(deleted_logs_cnt))]
 
-    def remove_by_launch_start_time(self, remove_by_launch_start_time_info: RemoveByDatesRequest) -> list[Reply]:
+    async def remove_by_launch_start_time(self, remove_by_launch_start_time_info: RemoveByDatesRequest) -> list[Reply]:
         project: int | str = remove_by_launch_start_time_info.project
         start_date: str = remove_by_launch_start_time_info.interval_start_date
         end_date: str = remove_by_launch_start_time_info.interval_end_date
         LOGGER.info("Started removing logs by launch start time")
         t_start = monotonic()
-        deleted_logs_cnt = self.db_access.delete_by_launch_start_time_range(project, start_date, end_date)
+        deleted_logs_cnt = await self.db_access.delete_by_launch_start_time_range(project, start_date, end_date)
         LOGGER.info("Finished removing logs by launch start time %.2f s", monotonic() - t_start)
         return [Reply(str(deleted_logs_cnt))]
 
-    def remove_by_log_time(self, remove_by_log_time_info: RemoveByDatesRequest) -> list[Reply]:
+    async def remove_by_log_time(self, remove_by_log_time_info: RemoveByDatesRequest) -> list[Reply]:
         project: int | str = remove_by_log_time_info.project
         start_date: str = remove_by_log_time_info.interval_start_date
         end_date: str = remove_by_log_time_info.interval_end_date
         LOGGER.info("Started removing logs by log time range")
         t_start = monotonic()
-        deleted_logs_cnt = self.db_access.delete_by_log_time_range(project, start_date, end_date)
+        deleted_logs_cnt = await self.db_access.delete_by_log_time_range(project, start_date, end_date)
         LOGGER.info("Finished removing logs by log time range %.2f s", monotonic() - t_start)
         return [Reply(str(deleted_logs_cnt))]
 
-    def delete_index(self, project_id: int | str) -> list[Reply]:
+    async def delete_index(self, project_id: int | str) -> list[Reply]:
         LOGGER.info("Started deleting index")
         t_start = monotonic()
-        is_index_deleted = self.db_access.delete_index(project_id)
-        self.namespace_finder.remove_namespaces(int(project_id))
-        self.trigger_manager.delete_triggers(int(project_id))
-        self.model_chooser.delete_all_custom_models(int(project_id))
+        is_index_deleted = await self.db_access.delete_index(project_id)
+        await self.namespace_finder.remove_namespaces(int(project_id))
+        await self.trigger_manager.delete_triggers(int(project_id))
+        await self.model_chooser.delete_all_custom_models(int(project_id))
         LOGGER.info("Finished deleting index %.2f s", monotonic() - t_start)
         return [Reply(str(int(is_index_deleted)))]

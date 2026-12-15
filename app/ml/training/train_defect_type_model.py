@@ -13,7 +13,6 @@
 #  limitations under the License.
 
 import math
-import os
 import random
 from collections import Counter, defaultdict
 from datetime import datetime
@@ -31,7 +30,7 @@ from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
 from app.db.db_access import DbAccess
-from app.db.os_db_access import OsDbAccess
+from app.db.db_access_factory import create_db_access
 from app.ml.models import CustomDefectTypeModel, DefectTypeModel
 from app.ml.models.defect_type_model import DATA_FIELD
 from app.ml.training import (
@@ -40,6 +39,7 @@ from app.ml.training import (
     TRAIN_DATA_RANDOM_STATES,
     TrainingEntry,
     balance_data,
+    get_model_folder_name,
     select_history_negative_types,
     validate_proportions,
 )
@@ -255,36 +255,50 @@ class DefectTypeModelTraining:
     app_config: ApplicationConfig
     search_cfg: SearchConfig
     db_access: DbAccess
-    baseline_model: Optional[DefectTypeModel] = None
-    model_chooser: Optional[ModelChooser]
+    model_chooser: ModelChooser
     model_class: Type[DefectTypeModel]
 
     def __init__(
         self,
         app_config: ApplicationConfig,
         search_cfg: SearchConfig,
-        model_chooser: Optional[ModelChooser] = None,
+        model_chooser: ModelChooser,
         model_class: Optional[Type[DefectTypeModel]] = None,
         *,
         db_access: Optional[DbAccess] = None,
     ) -> None:
+        """Create the training.
+
+        :param app_config: Application configuration
+        :param search_cfg: Search configuration
+        :param model_chooser: Chooser of the baseline model: the custom model of the project, or the global one
+        :param model_class: Class of the trained model, `CustomDefectTypeModel` by default
+        :param db_access: Optional data access, the configured one is created by default
+        """
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.db_access = db_access or OsDbAccess(app_config, search_cfg)
-        if search_cfg.GlobalDefectTypeModelFolder:
-            baseline_model = DefectTypeModel(storage.create_filesystem(search_cfg.GlobalDefectTypeModelFolder))
-            baseline_model.load_model()
-            self.baseline_model = baseline_model
+        self.db_access = db_access or create_db_access(app_config, search_cfg)
         self.model_chooser = model_chooser
         self.model_class = model_class if model_class else CustomDefectTypeModel
 
-    def _query_data(
+    async def _choose_baseline_model(self, project_id: int) -> Optional[DefectTypeModel]:
+        """Choose the model the new one is compared with: the custom model of the project, or the global one.
+
+        :param project_id: The project ID
+        :return: The model, or None if the project has no custom model and the global model folder is not configured
+        """
+        model = await self.model_chooser.choose_model(project_id, ModelType.defect_type)
+        if isinstance(model, DefectTypeModel):
+            return model
+        return None
+
+    async def _query_data(
         self, projects: list[int], stat_data_storage: Optional[DefaultDict[str, dict[str, Any]]]
     ) -> list[TrainingEntry[str]]:
         data: list[TrainingEntry[str]] = []
         start_time = monotonic()
         for project in projects:
-            for test_item in self.db_access.iter_items_with_issue_history(project, ITEM_FIELDS_TO_RETRIEVE):
+            async for test_item in self.db_access.iter_items_with_issue_history(project, ITEM_FIELDS_TO_RETRIEVE):
                 data.extend(build_entries_from_item(test_item))
 
         LOGGER.debug(f"Data gathered: {len(data)}")
@@ -305,16 +319,87 @@ class DefectTypeModelTraining:
         label: str,
         data: list[TrainingEntry[str]],
         random_states: Optional[list[int]] = None,
+        baseline_model: Optional[DefectTypeModel] = None,
     ) -> tuple[list[float], list[float], bool, float]:
-        return train_several_times(new_model, label, data, random_states, self.baseline_model)
+        return train_several_times(new_model, label, data, random_states, baseline_model)
 
-    def train(self, project_info: TrainInfo) -> tuple[int, dict[str, dict[str, Any]]]:
+    @staticmethod
+    def _is_new_model_better(
+        baseline_model_results: list[float], new_model_results: list[float], label_info: dict[str, Any]
+    ) -> bool:
+        """Compare results of the new model part of a label with the baseline ones, and put the statistics into the
+        train log of the label.
+
+        :param baseline_model_results: F1 metric of the baseline model in each train run
+        :param new_model_results: F1 metric of the new model in each train run
+        :param label_info: Train log of the label
+        :return: Whether the new model part is significantly better than the baseline one
+        """
+        LOGGER.debug(f"Baseline test results {baseline_model_results}")
+        LOGGER.debug(f"New model test results {new_model_results}")
+        _, p_value = stats.f_oneway(baseline_model_results, new_model_results)
+        if p_value is None or math.isnan(p_value):
+            p_value = np.float64(1.0)
+        label_info["p_value"] = p_value
+        baseline_mean_f1 = np.mean(baseline_model_results)
+        mean_f1 = np.mean(new_model_results)
+        label_info["baseline_mean_metric"] = baseline_mean_f1
+        label_info["new_model_mean_metric"] = mean_f1
+        LOGGER.info(
+            f"Model training validation results: p-value={p_value:.3f}; mean F1 metric "
+            f"baseline={baseline_mean_f1:.3f}; mean new model={mean_f1:.3f}."
+        )
+        return bool(p_value < MIN_P_VALUE and mean_f1 > baseline_mean_f1 and mean_f1 >= 0.4)
+
+    def _train_label(
+        self,
+        new_model: DefectTypeModel,
+        label: str,
+        train_data: list[TrainingEntry[str]],
+        baseline_model: Optional[DefectTypeModel],
+        label_info: dict[str, Any],
+    ) -> tuple[bool, float]:
+        """Train the new model part of a label, keep it if it is better than the baseline one, or copy the baseline
+        one otherwise.
+
+        :param new_model: The new model
+        :param label: The label to train
+        :param train_data: Balanced train data, see `balance_data`
+        :param baseline_model: The model the new one is compared with
+        :param label_info: Train log of the label
+        :return: Whether the new model part is kept, and the proportion of binary labels in the train data
+        """
+        time_training = monotonic()
+        LOGGER.info(f"Label to train the model {label}")
+
+        baseline_model_results, new_model_results, bad_data_proportion, proportion_binary_labels = (
+            self._train_several_times(new_model, label, train_data, TRAIN_DATA_RANDOM_STATES, baseline_model)
+        )
+        use_custom_model = not bad_data_proportion and self._is_new_model_better(
+            baseline_model_results, new_model_results, label_info
+        )
+        label_info["bad_data_proportion"] = int(bad_data_proportion)
+
+        if use_custom_model:
+            LOGGER.debug(f"Custom model {label} should be saved")
+            max_train_result_idx = int(np.argmax(new_model_results))
+            best_random_state = TRAIN_DATA_RANDOM_STATES[max_train_result_idx]
+
+            LOGGER.info(f"Perform final training with random state: {best_random_state}")
+            self._train_several_times(new_model, label, train_data, [best_random_state], baseline_model)
+            label_info["model_saved"] = 1
+        else:
+            label_info["model_saved"] = 0
+            if baseline_model:
+                copy_model_part_from_baseline(label, new_model, baseline_model)
+        label_info["time_spent"] += monotonic() - time_training
+        return use_custom_model, proportion_binary_labels
+
+    async def train(self, project_info: TrainInfo) -> tuple[int, dict[str, dict[str, Any]]]:
         start_time = monotonic()
         model_name = f'{project_info.model_type.name}_model_{datetime.now().strftime("%Y-%m-%d")}'
-        if self.search_cfg.GlobalDefectTypeModelFolder:
-            baseline_model_folder = os.path.basename(self.search_cfg.GlobalDefectTypeModelFolder)
-        else:
-            baseline_model_folder = ""
+        baseline_model = await self._choose_baseline_model(project_info.project)
+        baseline_model_folder = get_model_folder_name(baseline_model)
         new_model_folder = f"{project_info.model_type.name}_model/{model_name}/"
 
         LOGGER.info(f'Train "{ModelType.defect_type.name}" model using class: {self.model_class.__name__}')
@@ -329,7 +414,7 @@ class DefectTypeModelTraining:
         projects = [project_info.project]
         if project_info.additional_projects:
             projects.extend(project_info.additional_projects)
-        data = remove_conflicting_entries(self._query_data(projects, train_log_info))
+        data = remove_conflicting_entries(await self._query_data(projects, train_log_info))
         train_data = balance_data(data)
 
         LOGGER.debug(f"Loaded data for model training {project_info.model_type.name}")
@@ -338,76 +423,38 @@ class DefectTypeModelTraining:
         p_value_max = 0.0
         all_bad_data = 1
         custom_models = []
-        f1_chosen_models = []
+        f1_new_models = []
         f1_baseline_models = []
 
         unique_labels = {entry.issue_type for entry in data if entry.issue_type}
         for label in unique_labels:
-            time_training = monotonic()
-            LOGGER.info(f"Label to train the model {label}")
-
-            baseline_model_results, new_model_results, bad_data_proportion, proportion_binary_labels = (
-                self._train_several_times(new_model, label, train_data, TRAIN_DATA_RANDOM_STATES)
+            label_info = train_log_info[label]
+            use_custom_model, proportion_binary_labels = self._train_label(
+                new_model, label, train_data, baseline_model, label_info
             )
             data_proportion_min = min(proportion_binary_labels, data_proportion_min)
-
-            use_custom_model = False
-            if not bad_data_proportion:
-                LOGGER.debug(f"Baseline test results {baseline_model_results}")
-                LOGGER.debug(f"New model test results {new_model_results}")
-                _, p_value = stats.f_oneway(baseline_model_results, new_model_results)
-                if p_value is None or math.isnan(p_value):
-                    p_value = np.float64(1.0)
-                train_log_info[label]["p_value"] = p_value
-                baseline_mean_f1 = np.mean(baseline_model_results)
-                mean_f1 = np.mean(new_model_results)
-                train_log_info[label]["baseline_mean_metric"] = baseline_mean_f1
-                train_log_info[label]["new_model_mean_metric"] = mean_f1
-
-                if p_value < MIN_P_VALUE and mean_f1 > baseline_mean_f1 and mean_f1 >= 0.4:
-                    p_value_max = max(p_value_max, p_value)
-                    use_custom_model = True
+            if not label_info["bad_data_proportion"]:
                 all_bad_data = 0
-                LOGGER.info(
-                    f"Model training validation results: p-value={p_value:.3f}; mean F1 metric "
-                    f"baseline={baseline_mean_f1:.3f}; mean new model={mean_f1:.3f}."
-                )
-            train_log_info[label]["bad_data_proportion"] = int(bad_data_proportion)
-
+                f1_baseline_models.append(label_info["baseline_mean_metric"])
+                f1_new_models.append(label_info["new_model_mean_metric"])
             if use_custom_model:
-                LOGGER.debug(f"Custom model {label} should be saved")
-                max_train_result_idx = int(np.argmax(new_model_results))
-                best_random_state = TRAIN_DATA_RANDOM_STATES[max_train_result_idx]
-
-                LOGGER.info(f"Perform final training with random state: {best_random_state}")
-                self._train_several_times(new_model, label, train_data, [best_random_state])
-
-                train_log_info[label]["model_saved"] = 1
+                p_value_max = max(p_value_max, label_info["p_value"])
                 custom_models.append(label)
-            else:
-                train_log_info[label]["model_saved"] = 0
-                if self.baseline_model:
-                    copy_model_part_from_baseline(label, new_model, self.baseline_model)
-                if train_log_info[label]["baseline_mean_metric"] > 0.001:
-                    f1_baseline_models.append(train_log_info[label]["baseline_mean_metric"])
-                    f1_chosen_models.append(train_log_info[label]["baseline_mean_metric"])
-            train_log_info[label]["time_spent"] += monotonic() - time_training
 
         LOGGER.debug(f"Custom models were for labels: {custom_models}")
         if len(custom_models):
             LOGGER.debug("The custom model should be saved")
             train_log_info["all"]["model_saved"] = 1
             train_log_info["all"]["p_value"] = p_value_max
-            if self.model_chooser:
-                self.model_chooser.delete_old_model(project_info.model_type, project_info.project)
-            new_model.save_model()
+            await self.model_chooser.delete_old_model(project_info.model_type, project_info.project)
+            await new_model.save_model()
 
         time_spent = monotonic() - start_time
         LOGGER.info("Finished for %d s", time_spent)
         train_log_info["all"]["time_spent"] = time_spent
         train_log_info["all"]["data_proportion"] = data_proportion_min
         train_log_info["all"]["baseline_mean_metric"] = np.mean(f1_baseline_models) if f1_baseline_models else 0.0
-        train_log_info["all"]["new_model_mean_metric"] = np.mean(f1_chosen_models) if f1_chosen_models else 0.0
+        train_log_info["all"]["new_model_mean_metric"] = np.mean(f1_new_models) if f1_new_models else 0.0
         train_log_info["all"]["bad_data_proportion"] = all_bad_data
         for label in train_log_info:
             train_log_info[label]["gather_date"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

@@ -13,6 +13,8 @@
 #  limitations under the License.
 """Worker processes which run tasks for the coordinator, one task at a time each."""
 
+import asyncio
+import contextvars
 import json
 import multiprocessing
 from multiprocessing.connection import Connection
@@ -118,17 +120,19 @@ class Worker:
         self._init_services = init_services
 
     @staticmethod
-    def process(processing_item: ProcessingItem, processor: Any) -> ProcessingResult:
+    async def process(processing_item: ProcessingItem, processor: Any) -> ProcessingResult:
         """Process one task.
 
         :param processing_item: The task, with a raw JSON body
         :param processor: The ``ServiceProcessor`` to run it with
         :return: The result of the task
         """
+        # Set inside the task, so the ID belongs to the context of this task only
+        logging.set_correlation_id(processing_item.log_correlation_id)
         routing_key = processing_item.routing_key
         try:
             body = json.loads(processing_item.item, strict=False)
-            result_value = processor.process(routing_key, body)
+            result_value = await processor.process(routing_key, body)
             return ProcessingResult(processing_item.number, result_value, success=True)
         except Exception as exc:
             LOGGER.exception(f"Failed to process message '{routing_key}' in worker", exc_info=exc)
@@ -137,6 +141,10 @@ class Worker:
     def work(self, conn: Connection) -> None:
         """Process tasks from the pipe until the shutdown signal or until the pipe is closed.
 
+        The worker runs one event loop for its whole life, because database and storage clients are bound to the loop
+        they were created on, and processes one task at a time. Tasks may block the loop with CPU-heavy work: no other
+        task waits for it.
+
         :param conn: Child end of the pipe to the coordinator
         """
         # A worker started from a fork server doesn't inherit the logging configuration
@@ -144,16 +152,25 @@ class Worker:
         # Imported here: the services pull in the ML libraries, which the coordinator process must not load
         from app.service.processor import ServiceProcessor
 
-        processor = ServiceProcessor(self.app_config, self.search_config, services_to_init=self._init_services)
-        try:
-            while True:
-                processing_item: Optional[ProcessingItem] = conn.recv()
-                if not processing_item:  # Shutdown signal
-                    break
-                logging.set_correlation_id(processing_item.log_correlation_id)
-                conn.send(self.process(processing_item, processor))
-        except EOFError:
-            LOGGER.info("Coordinator closed the pipe, worker exits")
-        except Exception as exc:
-            LOGGER.exception("Processor worker encountered error", exc_info=exc)
+        with asyncio.Runner() as runner:
+            processor = runner.run(
+                ServiceProcessor.create(self.app_config, self.search_config, services_to_init=self._init_services)
+            )
+            try:
+                while True:
+                    # Waits outside the loop: the loop has nothing to do between tasks
+                    processing_item: Optional[ProcessingItem] = conn.recv()
+                    if not processing_item:  # Shutdown signal
+                        break
+                    # Every task gets its own context, so context variables don't leak from one task to another
+                    result = runner.run(self.process(processing_item, processor), context=contextvars.copy_context())
+                    conn.send(result)
+            except EOFError:
+                LOGGER.info("Coordinator closed the pipe, worker exits")
+            except Exception as exc:
+                LOGGER.exception("Processor worker encountered error", exc_info=exc)
+            try:
+                runner.run(processor.aclose())
+            except Exception as exc:
+                LOGGER.exception("Failed to close processor resources", exc_info=exc)
         conn.close()

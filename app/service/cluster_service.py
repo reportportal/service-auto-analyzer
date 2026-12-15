@@ -37,7 +37,7 @@ from app.commons.model.test_item_index import (
 )
 from app.commons.prepared_log import PreparedLogMessageClustering
 from app.db.db_access import ClusterHit, DbAccess
-from app.db.os_db_access import OsDbAccess
+from app.db.db_access_factory import create_db_access
 from app.db.query_builder import LOGS_PATH, MERGED_LOGS_PATH
 from app.utils import text_processing, utils
 
@@ -365,11 +365,11 @@ class ClusterService:
 
         :param app_config: Application configuration object
         :param search_cfg: Search configuration object
-        :param db_access: Optional data access. If not provided, an OpenSearch one will be created.
+        :param db_access: Optional data access. If not provided, one of the configured database is created.
         """
         self.app_config = app_config
         self.search_cfg = search_cfg
-        self.db_access = db_access or OsDbAccess(self.app_config, self.search_cfg)
+        self.db_access = db_access or create_db_access(self.app_config, self.search_cfg)
 
     @staticmethod
     def _collect_similar_logs(
@@ -413,7 +413,7 @@ class ClusterService:
                 log_dict_part[ind] = inner_log
         return log_dict_part
 
-    def _find_similar_clusters(
+    async def _find_similar_clusters(
         self,
         groups: dict[int, list[int]],
         logs: list[ClusterLog],
@@ -441,7 +441,13 @@ class ClusterService:
         found_hits = self.db_access.find_cluster_candidates(
             launch_info, [(log, min_should_match) for _, log, min_should_match in planned]
         )
-        for (global_group_idx, log, min_should_match), hits in zip(planned, found_hits):
+        # Exactly one list of hits comes per request, in the order of requests
+        planned_iterator = iter(planned)
+        async for hits in found_hits:
+            planned_entry = next(planned_iterator, None)
+            if planned_entry is None:
+                break
+            global_group_idx, log, min_should_match = planned_entry
             similar_logs = self._collect_similar_logs(log, launch_info, hits)
 
             new_cluster = create_new_cluster(similar_logs, launch_info, min_should_match)
@@ -453,15 +459,15 @@ class ClusterService:
                 additional_clusters[global_group_idx] = new_cluster
         return additional_clusters
 
-    def find_clusters(self, launch_info: LaunchInfoForClustering) -> list[Reply]:
+    async def find_clusters(self, launch_info: LaunchInfoForClustering) -> list[Reply]:
         """Find clusters of similar logs in a launch.
 
         :param launch_info: The launch to clusterize
         :return: The reply with the found clusters
         """
-        return [Reply(self._find_clusters(launch_info).model_dump_json())]
+        return [Reply((await self._find_clusters(launch_info)).model_dump_json())]
 
-    def _find_clusters(self, launch_info: LaunchInfoForClustering) -> ClusterResult:
+    async def _find_clusters(self, launch_info: LaunchInfoForClustering) -> ClusterResult:
         LOGGER.info(
             f"Started clusterizing logs for launch {launch_info.launch.launchId} in project {launch_info.project}"
         )
@@ -490,7 +496,9 @@ class ClusterService:
             LOGGER.debug(f"Initial clusters: {json.dumps(initial_clusters)}")
 
             # Find similar patterns in DB
-            additional_clusters = self._find_similar_clusters(initial_clusters, logs, launch_info, min_match_threshold)
+            additional_clusters = await self._find_similar_clusters(
+                initial_clusters, logs, launch_info, min_match_threshold
+            )
 
             # Collect all unique log IDs for statistics
             for cluster in additional_clusters.values():
@@ -511,7 +519,7 @@ class ClusterService:
                         f"Cluster Id: {result.clusterId}; Cluster message: '{result.clusterMessage}'; Log IDs: "
                         + str(result.logIds)
                     )
-                self.db_access.update_cluster_info(
+                await self.db_access.update_cluster_info(
                     launch_info.project,
                     db_updates,
                     merged_updates=merged_db_updates,

@@ -95,14 +95,14 @@ class ErrorHashHandler(AnalysisHandler):
         """
         ...
 
-    def _lookup(self, launch: Launch, items: list[TestItemIndexData]) -> list[list[Hit[TestItemIndexData]]]:
+    async def _lookup(self, launch: Launch, items: list[TestItemIndexData]) -> list[list[Hit[TestItemIndexData]]]:
         """Find earlier Test Items for every request Test Item, batching queries across Test Items.
 
         :param launch: Launch being analyzed
         :param items: Prepared request Test Items
         :return: Found Test Items aligned with `items`, empty for Test Items without a query or a response
         """
-        return self.db_access.find_items_by_error_hash(
+        return await self.db_access.find_items_by_error_hash(
             launch,
             items,
             size=self.lookup_size,
@@ -110,13 +110,13 @@ class ErrorHashHandler(AnalysisHandler):
             batch_size=self.lookup_batch_size,
         )
 
-    def _analyze(
+    async def _analyze(
         self, context: AnalysisContext, items: list[TestItemIndexData]
     ) -> tuple[list[HandlerResult], list[TestItemIndexData]]:
         t_start = monotonic()
         results: list[HandlerResult] = []
         remaining: list[TestItemIndexData] = []
-        for item, hits in zip(items, self._lookup(context.launch, items)):
+        for item, hits in zip(items, await self._lookup(context.launch, items)):
             analysis_result = self._decide(item, hits)
             if analysis_result is None:
                 remaining.append(item)

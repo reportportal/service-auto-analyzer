@@ -41,7 +41,7 @@ class ResolvingHandler(AnalysisHandler):
         self.resolved_ids = resolved_ids
         self.received: list[list[int]] = []
 
-    def _analyze(
+    async def _analyze(
         self, context: AnalysisContext, items: list[TestItemIndexData]
     ) -> tuple[list[HandlerResult], list[TestItemIndexData]]:
         self.received.append([int(item.test_item_id) for item in items])
@@ -60,7 +60,7 @@ class ResolvingHandler(AnalysisHandler):
 class FailingHandler(AnalysisHandler):
     name = "failing"
 
-    def _analyze(
+    async def _analyze(
         self, context: AnalysisContext, items: list[TestItemIndexData]
     ) -> tuple[list[HandlerResult], list[TestItemIndexData]]:
         raise RuntimeError("handler failure")
@@ -119,12 +119,12 @@ def get_published_item_ids(replies: Optional[list[Reply]]) -> list[int]:
     return [result["testItem"] for result in json.loads(payload(replies, ReplyType.ASYNC_REPLY))]
 
 
-def test_chain_passes_only_remaining_items_to_the_next_handler() -> None:
+async def test_chain_passes_only_remaining_items_to_the_next_handler() -> None:
     last = ResolvingHandler("last", {3})
     first = ResolvingHandler("first", {1}, next_handler=last)
     launch = build_launch(1, [1, 2, 3])
 
-    results, remaining = first.handle(build_context(launch), prepare_request_items_for_launch(launch))
+    results, remaining = await first.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
     assert first.received == [[1, 2, 3]]
     assert last.received == [[2, 3]]
@@ -132,79 +132,79 @@ def test_chain_passes_only_remaining_items_to_the_next_handler() -> None:
     assert get_ids(remaining) == [2]
 
 
-def test_chain_does_not_call_the_next_handler_when_nothing_remains() -> None:
+async def test_chain_does_not_call_the_next_handler_when_nothing_remains() -> None:
     last = ResolvingHandler("last", set())
     first = ResolvingHandler("first", {1, 2}, next_handler=last)
     launch = build_launch(1, [1, 2])
 
-    results, remaining = first.handle(build_context(launch), prepare_request_items_for_launch(launch))
+    results, remaining = await first.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
     assert len(results) == 2
     assert remaining == []
     assert last.received == []
 
 
-def test_last_handler_returns_its_remaining_items() -> None:
+async def test_last_handler_returns_its_remaining_items() -> None:
     handler = ResolvingHandler("only", {2})
     launch = build_launch(1, [1, 2])
 
-    results, remaining = handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
+    results, remaining = await handler.handle(build_context(launch), prepare_request_items_for_launch(launch))
 
     assert [result.result.testItem for result in results] == [2]
     assert get_ids(remaining) == [1]
 
 
-def test_service_publishes_results_of_all_handlers_once() -> None:
+async def test_service_publishes_results_of_all_handlers_once() -> None:
     chain = ResolvingHandler("first", {1}, next_handler=ResolvingHandler("last", {3}))
     service = build_service(chain)
 
-    replies = service.analyze_logs([build_launch(1, [1, 2]), build_launch(2, [3, 4])])
+    replies = await service.analyze_logs([build_launch(1, [1, 2]), build_launch(2, [3, 4])])
 
     assert get_published_item_ids(replies) == [1, 3]
     assert chain.received == [[1, 2], [3, 4]]
 
 
-def test_service_skips_chain_for_launch_without_logs() -> None:
+async def test_service_skips_chain_for_launch_without_logs() -> None:
     chain = ResolvingHandler("only", {1})
     service = build_service(chain)
 
-    replies = service.analyze_logs([build_launch(1, [5], with_logs=False), build_launch(2, [1])])
+    replies = await service.analyze_logs([build_launch(1, [5], with_logs=False), build_launch(2, [1])])
 
     assert chain.received == [[1]]
     assert get_published_item_ids(replies) == [1]
 
 
-def test_service_caps_items_to_process_across_launches() -> None:
+async def test_service_caps_items_to_process_across_launches() -> None:
     chain = ResolvingHandler("only", {1, 2, 3, 4})
     service = build_service(chain, max_items=3)
 
-    replies = service.analyze_logs([build_launch(1, [1, 2]), build_launch(2, [3, 4]), build_launch(3, [5])])
+    replies = await service.analyze_logs([build_launch(1, [1, 2]), build_launch(2, [3, 4]), build_launch(3, [5])])
 
     assert chain.received == [[1, 2], [3]]
     assert get_published_item_ids(replies) == [1, 2, 3]
 
 
-def test_service_publishes_empty_results_when_chain_fails() -> None:
+async def test_service_publishes_empty_results_when_chain_fails() -> None:
     service = build_service(FailingHandler())
 
-    replies = service.analyze_logs([build_launch(1, [1])])
+    replies = await service.analyze_logs([build_launch(1, [1])])
 
     assert get_published_item_ids(replies) == []
 
 
-def test_service_shares_chosen_namespaces_cache_between_launches() -> None:
+async def test_service_shares_chosen_namespaces_cache_between_launches() -> None:
     contexts: list[AnalysisContext] = []
 
     class RecordingHandler(ResolvingHandler):
-        def _analyze(
+        async def _analyze(
             self, context: AnalysisContext, items: list[TestItemIndexData]
         ) -> tuple[list[HandlerResult], list[TestItemIndexData]]:
             contexts.append(context)
-            return super()._analyze(context, items)
+            return await super()._analyze(context, items)
 
     service = build_service(RecordingHandler("only", set()))
 
-    service.analyze_logs([build_launch(1, [1]), build_launch(2, [2])])
+    await service.analyze_logs([build_launch(1, [1]), build_launch(2, [2])])
 
     assert len(contexts) == 2
     assert contexts[0].chosen_namespaces is contexts[1].chosen_namespaces
@@ -256,31 +256,31 @@ def test_launch_stats_report() -> None:
     assert json.loads(json.dumps(report)) == report
 
 
-def test_service_counts_results_by_handler(caplog: pytest.LogCaptureFixture) -> None:
+async def test_service_counts_results_by_handler(caplog: pytest.LogCaptureFixture) -> None:
     contexts: list[AnalysisContext] = []
 
     class RecordingHandler(ResolvingHandler):
-        def _analyze(
+        async def _analyze(
             self, context: AnalysisContext, items: list[TestItemIndexData]
         ) -> tuple[list[HandlerResult], list[TestItemIndexData]]:
             contexts.append(context)
-            return super()._analyze(context, items)
+            return await super()._analyze(context, items)
 
     chain = RecordingHandler("first", {1, 3}, next_handler=ResolvingHandler("last", {2}))
     service = build_service(chain)
 
     with caplog.at_level(logging.INFO, logger="analyzerApp.autoAnalyzerService"):
-        service.analyze_logs([build_launch(1, [1, 2]), build_launch(2, [3, 4])])
+        await service.analyze_logs([build_launch(1, [1, 2]), build_launch(2, [3, 4])])
 
     assert [dict(context.stats.handler_results) for context in contexts] == [{"first": 1, "last": 1}, {"first": 1}]
     assert [context.stats.not_found for context in contexts] == [0, 1]
     assert "Finished analysis for 2 launches with 3 results: first 2, last 1" in caplog.messages
 
 
-def test_service_summary_without_results(caplog: pytest.LogCaptureFixture) -> None:
+async def test_service_summary_without_results(caplog: pytest.LogCaptureFixture) -> None:
     service = build_service(ResolvingHandler("only", set()))
 
     with caplog.at_level(logging.INFO, logger="analyzerApp.autoAnalyzerService"):
-        service.analyze_logs([build_launch(1, [1])])
+        await service.analyze_logs([build_launch(1, [1])])
 
     assert "Finished analysis for 1 launches with 0 results." in caplog.messages

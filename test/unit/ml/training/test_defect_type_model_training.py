@@ -1,0 +1,196 @@
+#  Copyright 2026 EPAM Systems
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+from typing import AsyncIterator, Optional
+from unittest import mock
+
+import pytest
+
+from app.commons.model.ml import ModelType, TrainInfo
+from app.commons.model.test_item_index import LogData, TestItemHistoryData, TestItemIndexData
+from app.commons.model_chooser import ModelChooser
+from app.ml.models import CustomDefectTypeModel, DefectTypeModel
+from app.ml.training import TRAIN_DATA_RANDOM_STATES
+from app.ml.training.train_defect_type_model import DefectTypeModelTraining
+from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
+
+PROJECT_ID = 123
+CUSTOM_MODEL_PATH = "defect_type_model/defect_type_model_2026-12-01/"
+GLOBAL_MODEL_PATH = "res/model/defect_type_model_2026-09-29"
+
+
+def _make_log_data(log_id: str, message: str) -> LogData:
+    return LogData(
+        log_id=log_id,
+        log_order=0,
+        log_time="2025-01-01 00:00:00",
+        log_level=40000,
+        cluster_id="",
+        cluster_message="",
+        cluster_with_numbers=False,
+        original_message=message,
+        message=message,
+        message_for_clustering=message,
+        message_lines=1,
+        message_extended=message,
+        message_without_params_extended=message,
+        message_without_params_and_brackets=message,
+        detected_message=message,
+        detected_message_with_numbers=message,
+        detected_message_extended=message,
+        detected_message_without_params_extended=message,
+        detected_message_without_params_and_brackets=message,
+        stacktrace="",
+        stacktrace_extended="",
+        only_numbers="",
+        potential_status_codes="",
+        found_exceptions="",
+        found_tests_and_methods="",
+        urls="",
+        message_params="",
+        whole_message=message,
+    )
+
+
+TEST_ITEM = TestItemIndexData(
+    test_item_id="1001",
+    test_item_name="login test",
+    test_case_hash=321,
+    launch_id="10",
+    launch_name="launch",
+    issue_type="pb001",
+    is_auto_analyzed=False,
+    start_time="2025-01-01 00:00:00",
+    logs=[_make_log_data("101", "authentication failed for account")],
+    issue_history=[
+        TestItemHistoryData(
+            test_item_id="1001",
+            is_auto_analyzed=True,
+            issue_type="ab001",
+            timestamp="2025-01-01 00:00:00",
+            issue_comment="",
+        ),
+        TestItemHistoryData(
+            test_item_id="1001",
+            is_auto_analyzed=False,
+            issue_type="pb001",
+            timestamp="2025-01-02 00:00:00",
+            issue_comment="user update",
+        ),
+    ],
+)
+
+
+async def _iter_items(*_args, **_kwargs) -> AsyncIterator[TestItemIndexData]:
+    yield TEST_ITEM
+
+
+def _make_model(model_class: type[DefectTypeModel], storage_path: str, path: Optional[str] = None) -> DefectTypeModel:
+    return model_class(mock.Mock(path=storage_path), path=path)
+
+
+@pytest.mark.parametrize(
+    ("baseline_model", "expected_folder"),
+    [
+        (_make_model(CustomDefectTypeModel, CUSTOM_MODEL_PATH), "defect_type_model_2026-12-01"),
+        # The storage of a global model holds its folder in the configuration, model chooser passes it to the model
+        (_make_model(DefectTypeModel, "", GLOBAL_MODEL_PATH), "defect_type_model_2026-09-29"),
+        (None, ""),
+    ],
+    ids=["custom", "global", "none"],
+)
+async def test_train_compares_with_model_of_model_chooser(
+    baseline_model: Optional[DefectTypeModel], expected_folder: str
+) -> None:
+    model_chooser = mock.AsyncMock(spec=ModelChooser)
+    model_chooser.choose_model.return_value = baseline_model
+    db_access = mock.Mock()
+    db_access.iter_items_with_issue_history = _iter_items
+    training = DefectTypeModelTraining(APP_CONFIG, DEFAULT_SEARCH_CONFIG, model_chooser, db_access=db_access)
+
+    with mock.patch.object(
+        DefectTypeModelTraining, "_train_several_times", return_value=([], [], True, 0.0)
+    ) as train_mock:
+        _, train_log_info = await training.train(TrainInfo(model_type=ModelType.defect_type, project=PROJECT_ID))
+
+    model_chooser.choose_model.assert_awaited_once_with(PROJECT_ID, ModelType.defect_type)
+    # One training per label, labels come in the order of a set
+    train_mock.assert_has_calls(
+        [mock.call(mock.ANY, label, mock.ANY, TRAIN_DATA_RANDOM_STATES, baseline_model) for label in ("ab", "pb")],
+        any_order=True,
+    )
+    assert train_mock.call_count == 2
+    assert train_log_info["all"]["baseline_model"] == [expected_folder]
+
+
+BETTER_RESULTS = ([0.5, 0.52, 0.48, 0.51, 0.49], [0.8, 0.82, 0.78, 0.9, 0.81], False, 0.5)
+WORSE_RESULTS = ([0.6, 0.62, 0.58, 0.61, 0.59], [0.3, 0.32, 0.28, 0.31, 0.29], False, 0.4)
+
+
+async def test_train_saves_model_with_better_labels_and_keeps_others() -> None:
+    model_chooser = mock.AsyncMock(spec=ModelChooser)
+    model_chooser.choose_model.return_value = None
+    db_access = mock.Mock()
+    db_access.iter_items_with_issue_history = _iter_items
+    training = DefectTypeModelTraining(APP_CONFIG, DEFAULT_SEARCH_CONFIG, model_chooser, db_access=db_access)
+
+    def train_several_times(_model, label, _data, _random_states, _baseline_model):
+        return BETTER_RESULTS if label == "pb" else WORSE_RESULTS
+
+    with (
+        mock.patch.object(
+            DefectTypeModelTraining, "_train_several_times", side_effect=train_several_times
+        ) as train_mock,
+        mock.patch.object(CustomDefectTypeModel, "save_model") as save_mock,
+    ):
+        _, train_log_info = await training.train(TrainInfo(model_type=ModelType.defect_type, project=PROJECT_ID))
+
+    # The better label is trained once more with the random state of its best result
+    train_mock.assert_any_call(mock.ANY, "pb", mock.ANY, [TRAIN_DATA_RANDOM_STATES[3]], None)
+    assert train_mock.call_count == 3
+    assert train_log_info["pb"]["model_saved"] == 1
+    assert train_log_info["pb"]["new_model_mean_metric"] == pytest.approx(0.822)
+    assert train_log_info["ab"]["model_saved"] == 0
+    assert train_log_info["ab"]["p_value"] < 0.05
+    assert train_log_info["all"]["model_saved"] == 1
+    assert train_log_info["all"]["p_value"] == train_log_info["pb"]["p_value"]
+    assert train_log_info["all"]["data_proportion"] == 0.4
+    assert train_log_info["all"]["bad_data_proportion"] == 0
+    # Means of all labels with enough data, whether their new model part is saved or not
+    assert train_log_info["all"]["baseline_mean_metric"] == pytest.approx((0.5 + 0.6) / 2)
+    assert train_log_info["all"]["new_model_mean_metric"] == pytest.approx((0.822 + 0.3) / 2)
+    model_chooser.delete_old_model.assert_awaited_once_with(ModelType.defect_type, PROJECT_ID)
+    save_mock.assert_awaited_once()
+
+
+async def test_train_keeps_baseline_model_without_better_labels() -> None:
+    model_chooser = mock.AsyncMock(spec=ModelChooser)
+    model_chooser.choose_model.return_value = None
+    db_access = mock.Mock()
+    db_access.iter_items_with_issue_history = _iter_items
+    training = DefectTypeModelTraining(APP_CONFIG, DEFAULT_SEARCH_CONFIG, model_chooser, db_access=db_access)
+
+    with (
+        mock.patch.object(DefectTypeModelTraining, "_train_several_times", return_value=WORSE_RESULTS) as train_mock,
+        mock.patch.object(CustomDefectTypeModel, "save_model") as save_mock,
+    ):
+        _, train_log_info = await training.train(TrainInfo(model_type=ModelType.defect_type, project=PROJECT_ID))
+
+    assert train_mock.call_count == 2
+    assert train_log_info["all"]["model_saved"] == 0
+    assert train_log_info["all"]["bad_data_proportion"] == 0
+    assert train_log_info["all"]["baseline_mean_metric"] == pytest.approx(0.6)
+    assert train_log_info["all"]["new_model_mean_metric"] == pytest.approx(0.3)
+    model_chooser.delete_old_model.assert_not_called()
+    save_mock.assert_not_called()

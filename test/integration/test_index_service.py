@@ -40,11 +40,11 @@ def train_replies(project: int, defects: int) -> list[Reply]:
     ]
 
 
-def test_index_logs_without_launches_replies_nothing() -> None:
-    assert IndexService(APP_CONFIG, db_access=mock.Mock(spec=DbAccess)).index_logs([]) is None
+async def test_index_logs_without_launches_replies_nothing() -> None:
+    assert await IndexService(APP_CONFIG, db_access=mock.Mock(spec=DbAccess)).index_logs([]) is None
 
 
-def test_index_logs_groups_by_project_and_passes_config() -> None:
+async def test_index_logs_groups_by_project_and_passes_config() -> None:
     db_access = mock.Mock(spec=DbAccess)
     db_access.index_test_items.side_effect = [
         BulkResponse(took=2, errors=False),
@@ -66,7 +66,7 @@ def test_index_logs_groups_by_project_and_passes_config() -> None:
         "app.service.index_service.request_factory.prepare_test_items",
         side_effect=[prepared_first_items, prepared_second_items],
     ) as prepare_mock:
-        replies = service.index_logs([launch_first, launch_second])
+        replies = await service.index_logs([launch_first, launch_second])
 
     prepare_mock.assert_has_calls(
         [
@@ -92,7 +92,7 @@ def test_index_logs_groups_by_project_and_passes_config() -> None:
     assert replies == train_replies(101, 1)
 
 
-def test_defect_update_updates_issue_history_and_docs() -> None:
+async def test_defect_update_updates_issue_history_and_docs() -> None:
     db_access = mock.Mock(spec=DbAccess)
     # Test Item 9999 is not indexed, so its script update fails with a missing document error
     db_access.update_issue_history.return_value = BulkResponse(took=2, errors=True, failed_ids=["9999"])
@@ -113,7 +113,7 @@ def test_defect_update_updates_issue_history_and_docs() -> None:
         },
     }
 
-    replies = service.defect_update(DefectUpdate(**defect_update_info))
+    replies = await service.defect_update(DefectUpdate(**defect_update_info))
     not_updated = json.loads(replies[0].payload)
 
     # Updates are sent for all requested Test Items at once, without searching for them first
@@ -140,14 +140,14 @@ def test_defect_update_updates_issue_history_and_docs() -> None:
     assert replies[1:] == train_replies(123, 2)
 
 
-def test_defect_update_reports_items_which_disappeared_before_update() -> None:
+async def test_defect_update_reports_items_which_disappeared_before_update() -> None:
     db_access = mock.Mock(spec=DbAccess)
     db_access.update_issue_history.return_value = BulkResponse(took=1, errors=True, failed_ids=["1002", "9999"])
 
     service = IndexService(APP_CONFIG, db_access=db_access)
 
     defect_update_info = {"project": 123, "itemsToUpdate": {"1001": "ab001", "1002": "ab001", "9999": "ab001"}}
-    replies = service.defect_update(DefectUpdate(**defect_update_info))
+    replies = await service.defect_update(DefectUpdate(**defect_update_info))
     assert replies[0].type is ReplyType.DIRECT_REPLY
     not_updated = json.loads(replies[0].payload)
 
@@ -155,7 +155,7 @@ def test_defect_update_reports_items_which_disappeared_before_update() -> None:
     assert sorted(not_updated) == [1002, 9999]
 
 
-def test_defect_update_reports_all_items_when_the_update_request_fails() -> None:
+async def test_defect_update_reports_all_items_when_the_update_request_fails() -> None:
     """If the whole update failed, e.g. the index does not exist, no Test Item was updated."""
     db_access = mock.Mock(spec=DbAccess)
     db_access.update_issue_history.return_value = BulkResponse(took=0, errors=True)
@@ -163,14 +163,14 @@ def test_defect_update_reports_all_items_when_the_update_request_fails() -> None
     service = IndexService(APP_CONFIG, db_access=db_access)
 
     defect_update_info = {"project": 123, "itemsToUpdate": {"1001": "ab001", "1002": "ab001"}}
-    not_updated = service.defect_update(DefectUpdate(**defect_update_info))
+    not_updated = await service.defect_update(DefectUpdate(**defect_update_info))
 
     db_access.update_issue_history.assert_called_once()
     assert len(not_updated) == 1
     assert json.loads(not_updated[0].payload) == [1001, 1002]
 
 
-def test_defect_update_accepts_timestamp_with_nanoseconds() -> None:
+async def test_defect_update_accepts_timestamp_with_nanoseconds() -> None:
     db_access = mock.Mock(spec=DbAccess)
     db_access.update_issue_history.return_value = BulkResponse(took=1, errors=False)
 
@@ -180,7 +180,7 @@ def test_defect_update_accepts_timestamp_with_nanoseconds() -> None:
         "project": 123,
         "itemsToUpdate": {"1001": {"issueType": "AB001", "timestamp": [2026, 10, 18, 17, 59, 2, 797000000]}},
     }
-    replies = service.defect_update(DefectUpdate(**defect_update_info))
+    replies = await service.defect_update(DefectUpdate(**defect_update_info))
     assert replies[0].type is ReplyType.DIRECT_REPLY
     not_updated = json.loads(replies[0].payload)
 

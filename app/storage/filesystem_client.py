@@ -12,6 +12,7 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
+import asyncio
 import json
 import os
 import pickle
@@ -27,6 +28,10 @@ logger = logging.getLogger("analyzerApp.filesystemSaver")
 
 
 class FilesystemSaver(Storage):
+    """Storage in local folders. Objects are written and read in a thread, so that the loop stays free even when
+    tasks run on the coordinator loop in the debug mode. Quick file system operations, such as existence checks and
+    folder listings, stay synchronous."""
+
     _base_path: str
 
     def __init__(self, app_config: ApplicationConfig) -> None:
@@ -36,14 +41,14 @@ class FilesystemSaver(Storage):
     def get_path(self, object_name: str, bucket) -> str:
         return unify_path_separator(str(os.path.join(self._base_path, self._get_project_name(bucket), object_name)))
 
-    def remove_project_objects(self, bucket: str, object_names: list[str]) -> None:
+    async def remove_project_objects(self, bucket: str, object_names: list[str]) -> None:
         for filename in object_names:
             object_name_full = self.get_path(filename, bucket)
             if os.path.exists(object_name_full):
                 os.remove(object_name_full)
 
-    def put_project_object(self, data: Any, bucket: str, object_name: str, using_json: bool = False) -> None:
-        path = self.get_path(object_name, bucket)
+    @staticmethod
+    def _write_object(data: Any, path: str, using_json: bool) -> None:
         folder_to_save = unify_path_separator(os.path.dirname(path))
         if folder_to_save:
             os.makedirs(folder_to_save, exist_ok=True)
@@ -53,19 +58,26 @@ class FilesystemSaver(Storage):
             else:
                 # noinspection PyTypeChecker
                 pickle.dump(data, f)
+
+    @staticmethod
+    def _read_object(path: str, using_json: bool) -> object | None:
+        with open(path, "rb") as f:
+            return json.loads(f.read()) if using_json else pickle.load(f)
+
+    async def put_project_object(self, data: Any, bucket: str, object_name: str, using_json: bool = False) -> None:
+        await asyncio.to_thread(self._write_object, data, self.get_path(object_name, bucket), using_json)
         logger.debug('Saved into folder "%s" with name "%s": %s', bucket, object_name, data)
 
-    def get_project_object(self, bucket: str, object_name: str, using_json: bool = False) -> object | None:
+    async def get_project_object(self, bucket: str, object_name: str, using_json: bool = False) -> object | None:
         filename = self.get_path(object_name, bucket)
         if not utils.validate_file(filename):
             raise ValueError(f"Unable to get file: {filename}")
-        with open(filename, "rb") as f:
-            return json.loads(f.read()) if using_json else pickle.load(f)
+        return await asyncio.to_thread(self._read_object, filename, using_json)
 
-    def does_object_exists(self, bucket: str, object_name: str) -> bool:
+    async def does_object_exists(self, bucket: str, object_name: str) -> bool:
         return os.path.exists(self.get_path(object_name, bucket))
 
-    def get_folder_objects(self, bucket: str, folder: str) -> list[str]:
+    async def get_folder_objects(self, bucket: str, folder: str) -> list[str]:
         path = self.get_path(folder, bucket)
         if unify_path_separator(folder).endswith("/"):
             # The "folder" is a folder, list it
@@ -78,7 +90,7 @@ class FilesystemSaver(Storage):
                 return [file_name for file_name in os.listdir(folder_to_check) if file_name.startswith(folder)]
         return []
 
-    def remove_folder_objects(self, bucket: str, folder: str) -> bool:
+    async def remove_folder_objects(self, bucket: str, folder: str) -> bool:
         folder_name = self.get_path(folder, bucket)
         if os.path.exists(folder_name):
             shutil.rmtree(folder_name, ignore_errors=True)

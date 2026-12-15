@@ -116,6 +116,7 @@ from app.db.pg_query_builder import (
     build_time_decay,
     calculate_min_should_match,
     contains_status_codes,
+    get_time_decay_bounds,
     is_not_blank,
     parse_term_clauses,
     same_status_codes,
@@ -1542,22 +1543,28 @@ class PgDbAccess(DbAccess):
             select(ITEM_TABLE.c.signature_id).distinct().where(ITEM_TABLE.c.project_id == project_id, item_condition)
         )
         garbage.signature_ids.update(_int_set(await connection.execute(signatures_query)))
-        item_logs = exists().where(
-            LOG_TABLE.c.project_id == ITEM_TABLE.c.project_id, LOG_TABLE.c.test_item_id == ITEM_TABLE.c.test_item_id
-        )
-        await connection.execute(
-            delete(ITEM_TABLE).where(ITEM_TABLE.c.project_id == project_id, item_condition, not_(item_logs))
+        # Merged entries are deleted before Test Items: deleting a Test Item cascades to its merged entries, and
+        # their contents would not be collected then
+        merged_item_logs = exists().where(
+            LOG_TABLE.c.project_id == MERGED_LOG_TABLE.c.project_id,
+            LOG_TABLE.c.test_item_id == MERGED_LOG_TABLE.c.test_item_id,
         )
         merged_result = await connection.execute(
             delete(MERGED_LOG_TABLE)
             .where(
                 MERGED_LOG_TABLE.c.project_id == project_id,
                 _any_of(MERGED_LOG_TABLE.c.test_item_id, test_item_ids),
-                MERGED_LOG_TABLE.c.log_ids.overlap(_text_array(removed_log_ids)),
+                or_(MERGED_LOG_TABLE.c.log_ids.overlap(_text_array(removed_log_ids)), not_(merged_item_logs)),
             )
             .returning(MERGED_LOG_TABLE.c.content_id)
         )
         garbage.content_ids.update(_int_set(merged_result))
+        item_logs = exists().where(
+            LOG_TABLE.c.project_id == ITEM_TABLE.c.project_id, LOG_TABLE.c.test_item_id == ITEM_TABLE.c.test_item_id
+        )
+        await connection.execute(
+            delete(ITEM_TABLE).where(ITEM_TABLE.c.project_id == project_id, item_condition, not_(item_logs))
+        )
         log_count = (
             select(func.count())
             .where(
@@ -2169,6 +2176,39 @@ class PgDbAccess(DbAccess):
             ranked.c.rank <= search.size
         )
 
+    def _get_later_sides(self, origin: ColumnElement[Any]) -> list[tuple[ColumnElement[bool], tuple[Any, ...]]]:
+        """Split Test Items started after the request time into ranges, which are read in the order of found ones.
+
+        Found Test Items with the same score are ordered by the start time, the latest first. Closer Test Items are
+        better, but time decay has the same multiplier up to its offset and beyond its lowest multiplier, where the
+        latest Test Items are the best; Test Items with the same start time are ordered by the identifier.
+
+        :param origin: The request start time
+        :return: Conditions of the ranges with the order to read Test Items of each of them in
+        """
+        start_time = ITEM_TABLE.c.start_time
+        test_item_id = ITEM_TABLE.c.test_item_id
+        latest_first = (start_time.desc(), test_item_id.desc())
+        closest_first = (start_time.asc(), test_item_id.desc())
+        decay_start, decay_end = get_time_decay_bounds(
+            self.search_cfg.TimeWeightDecay, DEFAULT_MIN_TIME_DECAY_MULTIPLIER
+        )
+        sides: list[tuple[ColumnElement[bool], tuple[Any, ...]]] = []
+        after: ColumnElement[bool] = start_time > origin
+        if decay_start > 0:
+            decay_start_time = origin + timedelta(days=decay_start)
+            sides.append((and_(after, start_time <= decay_start_time), latest_first))
+            after = start_time > decay_start_time
+        if decay_end is None:
+            sides.append((after, closest_first))
+            return sides
+        if decay_end > decay_start:
+            decay_end_time = origin + timedelta(days=decay_end)
+            sides.append((and_(after, start_time < decay_end_time), closest_first))
+            after = start_time >= decay_end_time
+        sides.append((after, latest_first))
+        return sides
+
     def _build_signature_items_query(
         self, search: ItemSearch, rows: Sequence[SignatureRead], classes: Sequence[ItemClass], later_items: bool
     ) -> AnySelect:
@@ -2176,7 +2216,8 @@ class PgDbAccess(DbAccess):
 
         Test Items of a signature in the same boost class differ by time decay only, so the `size` ones closest in time
         to the request are the best ones of the class; time decay is the same on both sides of the request time. Test
-        Items without the start time or the auto-analysis flag are all read.
+        Items started after the request are read by ranges, see `_get_later_sides`. Test Items without the start time
+        or the auto-analysis flag are all read.
 
         :param search: One of the searches, they have the same filters, boosts, size and whether they have an origin
         :param rows: Signatures of searches to read Test Items of
@@ -2193,7 +2234,7 @@ class PgDbAccess(DbAccess):
         else:
             sides = [(start_time <= signature_rows.c.origin, (start_time.desc(), test_item_id.desc()))]
             if later_items:
-                sides.append((start_time > signature_rows.c.origin, (start_time.asc(), test_item_id.asc())))
+                sides.extend(self._get_later_sides(signature_rows.c.origin))
         common = [
             ITEM_TABLE.c.project_id == search.project_id,
             ITEM_TABLE.c.signature_id == signature_rows.c.signature_id,
@@ -2857,19 +2898,26 @@ class PgDbAccess(DbAccess):
     ) -> list[list[Hit[TestItemIndexData]]]:
         project = int(project_id)
         builder = self._get_training_query_builder(model_type)
+        # Requests with the same options are searched together, and options differ by the launch boosts and the
+        # excluded issue type only
+        options_by_key: dict[tuple[str, str, str], ItemSearchOptions] = {}
         search_requests = []
         for request_item, exclude_issue_type in requests:
-            constraints: dict[str, Any] = {}
-            add_training_launch_boosts(constraints, model_type, request_item, self.launch_boost)
-            options = ItemSearchOptions(
-                builder=builder,
-                number_of_log_lines=-1,
-                min_should_match=self.search_cfg.MinShouldMatch,
-                min_logs_to_match="1",
-                filter_no_defect=model_type is ModelType.auto_analysis,
-                constraints=self._build_constraints(constraints),
-                exclude_issue_type=exclude_issue_type,
-            )
+            key = (request_item.launch_name or "", request_item.launch_id, exclude_issue_type)
+            options = options_by_key.get(key)
+            if options is None:
+                constraints: dict[str, Any] = {}
+                add_training_launch_boosts(constraints, model_type, request_item, self.launch_boost)
+                options = ItemSearchOptions(
+                    builder=builder,
+                    number_of_log_lines=-1,
+                    min_should_match=self.search_cfg.MinShouldMatch,
+                    min_logs_to_match="1",
+                    filter_no_defect=model_type is ModelType.auto_analysis,
+                    constraints=self._build_constraints(constraints),
+                    exclude_issue_type=exclude_issue_type,
+                )
+                options_by_key[key] = options
             search_requests.append((request_item, options))
         results: list[list[Hit[TestItemIndexData]]] = []
         for batch in _chunks(search_requests, self.search_cfg.AnalysisQueryBatchSize):

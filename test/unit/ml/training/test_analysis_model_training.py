@@ -23,7 +23,13 @@ from app.commons.model_chooser import ModelChooser
 from app.db.db_access import DbAccess
 from app.ml.models import BoostingDecisionMaker, CustomBoostingDecisionMaker
 from app.ml.training import TRAIN_DATA_RANDOM_STATES
-from app.ml.training.train_analysis_model import METRIC, AnalysisModelTraining, average_metric_results
+from app.ml.training.train_analysis_model import (
+    METRIC,
+    AnalysisModelTraining,
+    average_metric_results,
+    get_data_feature_ids,
+    train_several_times,
+)
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
 
 PROJECT_ID = 123
@@ -71,13 +77,15 @@ async def _train(
     model_chooser: mock.AsyncMock,
     search_cfg: SearchConfig = DEFAULT_SEARCH_CONFIG,
     train_results: tuple[dict[str, list[float]], dict[str, list[float]], bool, float] = BAD_DATA_RESULTS,
+    featurize_mock: Optional[mock.AsyncMock] = None,
 ) -> tuple[mock.MagicMock, dict[str, Any]]:
     training = AnalysisModelTraining(
         APP_CONFIG, search_cfg, ModelType.auto_analysis, model_chooser, db_access=mock.Mock(spec=DbAccess)
     )
+    featurize_mock = featurize_mock or mock.AsyncMock(return_value=([], []))
     with (
         mock.patch.object(AnalysisModelTraining, "_query_data", return_value=[]),
-        mock.patch.object(AnalysisModelTraining, "_featurize_data", return_value=([], [])),
+        mock.patch.object(AnalysisModelTraining, "_featurize_data", featurize_mock),
         mock.patch.object(AnalysisModelTraining, "_train_several_times", return_value=train_results) as train_mock,
         mock.patch.object(CustomBoostingDecisionMaker, "save_model"),
     ):
@@ -98,7 +106,10 @@ async def test_train_compares_with_chosen_model_and_takes_global_features(has_cu
         mock.call(PROJECT_ID, ModelType.auto_analysis, custom_model_prob=0.0),
     ]
     baseline_model = custom_model or global_model
-    train_mock.assert_called_once_with(mock.ANY, [], [], baseline_model=baseline_model)
+    # The features of the custom model are a subset of the global ones
+    train_mock.assert_called_once_with(
+        mock.ANY, [], [], baseline_model=baseline_model, data_feature_ids=GLOBAL_FEATURES
+    )
     expected_folder = "auto_analysis_model_2026-12-01" if has_custom_model else "auto_analysis_model_2026-10-01"
     assert train_log_info[METRIC]["baseline_model"] == [expected_folder]
     new_model = train_mock.call_args.args[0]
@@ -129,7 +140,9 @@ async def test_train_saves_better_model_trained_with_best_random_state() -> None
 
     train_mock, train_log_info = await _train(model_chooser, train_results=(baseline_results, new_results, False, 0.5))
 
-    assert train_mock.call_args_list[1] == mock.call(mock.ANY, [], [], [TRAIN_DATA_RANDOM_STATES[3]], mock.ANY)
+    assert train_mock.call_args_list[1] == mock.call(
+        mock.ANY, [], [], [TRAIN_DATA_RANDOM_STATES[3]], mock.ANY, GLOBAL_FEATURES
+    )
     assert train_mock.call_count == 2
     assert train_log_info[METRIC]["model_saved"] == 1
     assert train_log_info[METRIC]["new_model_mean_metric"] == pytest.approx(0.822)
@@ -159,3 +172,80 @@ def test_average_metric_results_are_means_of_metrics_per_train_run() -> None:
     results = average_metric_results({METRIC: [0.9, 0.4], "precision": [0.6, 0.6], "recall": [0.3, 0.8]})
 
     assert results == pytest.approx([0.6, 0.6])
+
+
+@pytest.mark.parametrize(
+    ("new_features", "baseline_features", "expected"),
+    [
+        ([0, 1, 2], [0, 1, 2], [0, 1, 2]),
+        ([4, 1], [1, 3, 4, 2], [4, 1, 3, 2]),
+        ([0, 1], None, [0, 1]),
+    ],
+    ids=["same", "baseline-extra", "no-baseline"],
+)
+def test_get_data_feature_ids(
+    new_features: list[int], baseline_features: Optional[list[int]], expected: list[int]
+) -> None:
+    baseline_model = mock.Mock(feature_ids=baseline_features) if baseline_features is not None else None
+
+    assert get_data_feature_ids(mock.Mock(feature_ids=new_features), baseline_model) == expected
+
+
+async def test_train_gathers_features_of_both_models() -> None:
+    search_cfg = DEFAULT_SEARCH_CONFIG.model_copy(update={"AutoBoostModelFeatures": "0-1,3"})
+    custom_model = _custom_model()
+    featurize_mock = mock.AsyncMock(return_value=([], []))
+
+    train_mock, _ = await _train(
+        _make_model_chooser(custom_model, _global_model()), search_cfg, featurize_mock=featurize_mock
+    )
+
+    new_model = train_mock.call_args.args[0]
+    assert new_model.feature_ids == [0, 1, 3]
+    # Feature 2 is gathered for the baseline model only
+    featurize_mock.assert_awaited_once_with([], [0, 1, 3, 2], {}, {})
+    assert train_mock.call_args.kwargs == {"baseline_model": custom_model, "data_feature_ids": [0, 1, 3, 2]}
+
+
+def _make_validated_model(feature_ids: list[int]) -> mock.Mock:
+    model = mock.Mock(feature_ids=feature_ids)
+    model.validate_model.return_value = 0.5
+    return model
+
+
+@pytest.mark.parametrize(
+    ("new_features", "baseline_features"),
+    [([0, 2], [2, 5]), ([0, 2, 5], [0, 2, 5])],
+    ids=["different", "same"],
+)
+def test_train_several_times_validates_models_with_their_own_features(
+    new_features: list[int], baseline_features: list[int]
+) -> None:
+    data_feature_ids = [0, 2, 5]
+    # Every column of a row holds the row number plus a column offset, so rows and columns are recognizable
+    data = [[float(row), 100.0 + row, 200.0 + row] for row in range(40)]
+    labels = [row % 2 for row in range(40)]
+    new_model = _make_validated_model(new_features)
+    baseline_model = _make_validated_model(baseline_features)
+
+    train_several_times(new_model, data, labels, [TRAIN_DATA_RANDOM_STATES[0]], baseline_model, data_feature_ids)
+
+    def columns(feature_ids: list[int]) -> list[int]:
+        return [data_feature_ids.index(feature) for feature in feature_ids]
+
+    new_model.train_model.assert_called_once()
+    train_rows = new_model.train_model.call_args.args[0]
+    assert len(train_rows) == 36
+    assert all(row == [data[int(row[0])][column] for column in columns(new_features)] for row in train_rows)
+    new_model.validate_model.assert_called_once()
+    baseline_model.validate_model.assert_called_once()
+    new_test_rows, new_test_labels = new_model.validate_model.call_args.args
+    baseline_test_rows, baseline_test_labels = baseline_model.validate_model.call_args.args
+    # Both models are validated on the same rows, each with the real values of its own features
+    test_row_numbers = [int(row[0]) for row in new_test_rows]
+    assert len(test_row_numbers) == 4
+    assert new_test_rows == [[data[row][column] for column in columns(new_features)] for row in test_row_numbers]
+    assert baseline_test_rows == [
+        [data[row][column] for column in columns(baseline_features)] for row in test_row_numbers
+    ]
+    assert new_test_labels == baseline_test_labels == [labels[row] for row in test_row_numbers]

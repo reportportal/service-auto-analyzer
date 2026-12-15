@@ -66,6 +66,8 @@ AnySelect = Select[Unpack[tuple[Any, ...]]]
 SECONDS_IN_DAY = 86400.0
 DECAY_SCALE_DAYS = 7.0
 DECAY_OFFSET_DAYS = 1.0
+MAX_DECAY_DAYS = 36500.0
+"""Distance from the origin in days, which Test Items are not expected to be beyond."""
 
 _CONDITION_PATTERN = re.compile(r"^(\d+)<(.+)$")
 
@@ -529,6 +531,27 @@ def build_time_decay(
     exponent = func.greatest(distance_days - DECAY_OFFSET_DAYS, 0.0) / DECAY_SCALE_DAYS
     multiplier = func.coalesce(func.power(literal(float(decay)), exponent), 1.0)
     return func.greatest(multiplier, float(min_multiplier))
+
+
+def get_time_decay_bounds(decay: float, min_multiplier: float) -> tuple[float, Optional[float]]:
+    """Get distances from the origin which bound the decreasing part of `build_time_decay`.
+
+    The multiplier is the same up to the first distance, decreases between the distances, and is the lowest one from
+    the second distance on, so Test Items closer than the first distance or farther than the second one have the same
+    multiplier.
+
+    :param decay: Decay rate per 7 days
+    :param min_multiplier: The lowest multiplier
+    :return: Distances in days: where the multiplier starts to decrease, and where it reaches the lowest one, None if
+             it does not within `MAX_DECAY_DAYS`
+    """
+    if not 0.0 < decay < 1.0 or min_multiplier >= 1.0:
+        # No decreasing part: OpenSearch accepts decay rates between 0 and 1 only
+        return 0.0, 0.0
+    if min_multiplier <= 0.0:
+        return DECAY_OFFSET_DAYS, None
+    lowest_days = DECAY_OFFSET_DAYS + DECAY_SCALE_DAYS * math.log(min_multiplier) / math.log(decay)
+    return DECAY_OFFSET_DAYS, lowest_days if lowest_days <= MAX_DECAY_DAYS else None
 
 
 def is_not_blank(text_column: ColumnElement[Any]) -> ColumnElement[bool]:

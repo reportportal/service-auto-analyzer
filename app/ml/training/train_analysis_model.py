@@ -98,6 +98,36 @@ def transform_data_from_feature_lists(
     return gathered_data
 
 
+def get_data_feature_ids(
+    new_model: BoostingDecisionMaker, baseline_model: Optional[BoostingDecisionMaker]
+) -> list[int]:
+    """Get the features to gather train data with: the ones of the new model, then the ones only the baseline model
+    has, so both models are evaluated with their own feature values.
+
+    :param new_model: The trained model
+    :param baseline_model: The model the new one is compared with
+    :return: Feature IDs of the columns of train data
+    """
+    feature_ids = list(new_model.feature_ids)
+    if baseline_model is not None:
+        new_features = set(feature_ids)
+        feature_ids.extend(feature for feature in baseline_model.feature_ids if feature not in new_features)
+    return feature_ids
+
+
+def select_features(data: list[list[float]], data_feature_ids: list[int], feature_ids: list[int]) -> list[list[float]]:
+    """Select columns of the given features from data.
+
+    :param data: Rows of feature values
+    :param data_feature_ids: Feature IDs of the columns of data
+    :param feature_ids: Feature IDs to select, in the order of the result columns
+    :return: Rows of the selected feature values, the data itself if the features are the same
+    """
+    if feature_ids == data_feature_ids:
+        return data
+    return transform_data_from_feature_lists(data, data_feature_ids, feature_ids)
+
+
 def fill_metric_stats(
     baseline_model_metric_result: list[float], new_model_metric_results: list[float], info_dict: dict[str, Any]
 ) -> None:
@@ -138,15 +168,31 @@ def train_several_times(
     labels: list[int],
     random_states: Optional[list[int]] = None,
     baseline_model: Optional[BoostingDecisionMaker] = None,
+    data_feature_ids: Optional[list[int]] = None,
 ) -> tuple[dict[str, list[float]], dict[str, list[float]], bool, float]:
+    """Train the new model on several splits of train data and validate it, and the baseline model, on each of them.
+
+    :param new_model: The trained model
+    :param data: Rows of feature values
+    :param labels: Labels of the rows
+    :param random_states: Random states of the splits, `TRAIN_DATA_RANDOM_STATES` by default
+    :param baseline_model: The model the new one is compared with
+    :param data_feature_ids: Feature IDs of the columns of data, see `get_data_feature_ids`; the features of the new
+        model by default
+    :return: Baseline and new model results per metric, whether data is bad for training, and the label proportion
+    """
+    if data_feature_ids is None:
+        data_feature_ids = new_model.feature_ids
     new_model_results: dict[str, list[float]] = DefaultDict(lambda _, __: [])
     baseline_model_results: dict[str, list[float]] = DefaultDict(lambda _, __: [])
     my_random_states: list[int] = random_states if random_states else TRAIN_DATA_RANDOM_STATES
 
     bad_data, data_proportion = validate_proportions(labels)
     if not bad_data:
+        new_model_data = select_features(data, data_feature_ids, new_model.feature_ids)
+        baseline_data = select_features(data, data_feature_ids, baseline_model.feature_ids) if baseline_model else []
         for random_state in my_random_states:
-            x_train, x_test, y_train, y_test = split_data(data, labels, random_state)
+            x_train, x_test, y_train, y_test = split_data(new_model_data, labels, random_state)
             LOGGER.debug(
                 f"Train data split with random state {random_state}: train size {len(x_train)}, test size "
                 + str(len(x_test))
@@ -168,9 +214,8 @@ def train_several_times(
             new_model_results[METRIC].append(new_model.validate_model(x_test, y_test))
             LOGGER.debug("Baseline results")
             if baseline_model:
-                x_test_for_baseline = transform_data_from_feature_lists(
-                    x_test, new_model.feature_ids, baseline_model.feature_ids
-                )
+                # The same labels and random state give the same split
+                _, x_test_for_baseline, _, _ = split_data(baseline_data, labels, random_state)
                 baseline_model_results[METRIC].append(baseline_model.validate_model(x_test_for_baseline, y_test))
     return baseline_model_results, new_model_results, bad_data, data_proportion
 
@@ -779,8 +824,9 @@ class AnalysisModelTraining:
         labels: list[int],
         random_states: Optional[list[int]] = None,
         baseline_model: Optional[BoostingDecisionMaker] = None,
+        data_feature_ids: Optional[list[int]] = None,
     ) -> tuple[dict[str, list[float]], dict[str, list[float]], bool, float]:
-        return train_several_times(new_model, data, labels, random_states, baseline_model)
+        return train_several_times(new_model, data, labels, random_states, baseline_model, data_feature_ids)
 
     async def _get_model(self, project_id: int, global_model: bool = False) -> Optional[BoostingDecisionMaker]:
         """Get a model of the trained type: the custom model of the project if it has one, or the global one.
@@ -878,13 +924,18 @@ class AnalysisModelTraining:
         raw_train_data = await self._query_data(projects)
         train_entries, excluded_items = remove_conflicting_entries(raw_train_data)
         negative_items = self._balance_data(train_entries)
+        # The baseline model is evaluated with its own features, which the new model may not have
+        data_feature_ids = get_data_feature_ids(new_model, baseline_model)
+        LOGGER.debug(f"Features of the new model: {new_model.feature_ids}")
+        if len(data_feature_ids) > len(new_model.feature_ids):
+            LOGGER.debug(f"Features of the baseline model only: {data_feature_ids[len(new_model.feature_ids):]}")
         train_data, labels = await self._featurize_data(
-            train_entries, new_model.feature_ids, excluded_items, negative_items
+            train_entries, data_feature_ids, excluded_items, negative_items
         )
         LOGGER.debug(f"Loaded data for model training {self.model_type.name}")
 
         baseline_model_results, new_model_results, bad_data, data_proportion = self._train_several_times(
-            new_model, train_data, labels, baseline_model=baseline_model
+            new_model, train_data, labels, baseline_model=baseline_model, data_feature_ids=data_feature_ids
         )
         for metric in new_model_results:
             train_log_info[metric]["data_size"] = len(labels)
@@ -901,7 +952,9 @@ class AnalysisModelTraining:
             best_random_state = TRAIN_DATA_RANDOM_STATES[max_train_result_idx]
 
             LOGGER.info(f"Perform final training with random state: {best_random_state}")
-            self._train_several_times(new_model, train_data, labels, [best_random_state], baseline_model)
+            self._train_several_times(
+                new_model, train_data, labels, [best_random_state], baseline_model, data_feature_ids
+            )
             await self.model_chooser.delete_old_model(project_info.model_type, project_info.project)
             await new_model.save_model()
             train_log_info[METRIC]["model_saved"] = 1

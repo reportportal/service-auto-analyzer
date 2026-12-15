@@ -197,10 +197,11 @@ class BoostingHandler(AnalysisHandler):
 
         :param launch: Launch being analyzed
         :param request_items: Prepared request Test Items
-        :param batch_size: Request Test Items searched at once
+        :param batch_size: Request Test Items searched at once, at least one
         :return: Async iterator of request Test Items with the Test Items found for them, a list per batch aligned
                  with `request_items`, and the time of the batch search in seconds
         """
+        batch_size = max(batch_size, 1)
 
         async def search(offset: int) -> tuple[list[SearchResults], float]:
             start = monotonic()
@@ -210,7 +211,7 @@ class BoostingHandler(AnalysisHandler):
                 results[position] = (batch[position], hits)
             return results, monotonic() - start
 
-        offsets = list(range(0, len(request_items), max(batch_size, 1)))
+        offsets = list(range(0, len(request_items), batch_size))
         pending: deque[asyncio.Task[tuple[list[SearchResults], float]]] = deque()
         next_offset = 0
         try:

@@ -121,6 +121,26 @@ async def test_auto_analysis_removes_not_similar_found_items(number_of_log_lines
     assert get_ids(results[0][1]) == ["3"]
 
 
+@pytest.mark.parametrize("batch_size", [0, -1])
+async def test_query_candidates_searches_one_item_at_a_time_with_not_positive_batch_size(batch_size: int):
+    analyzer_config = AnalyzerConf(numberOfLogLines=-1, minShouldMatch=80)
+    launch = build_launch(1, [REQUEST_MESSAGE], analyzer_config)
+    request_items = [prepare_item(test_item_id, [REQUEST_MESSAGE], analyzer_config) for test_item_id in (1, 2)]
+    hits = [build_found_hit(3, [REQUEST_MESSAGE], analyzer_config, {0: 0})]
+    db_access = mock.Mock(spec=DbAccess)
+    db_access.iter_analysis_candidates.side_effect = lambda *_: async_iter([(0, hits)])
+    handler = BoostingHandler(mock.Mock(), APP_CONFIG, DEFAULT_SEARCH_CONFIG, db_access, mock.Mock())
+
+    results = await handler._query_candidates_for_launch(launch, request_items, batch_size)
+
+    assert db_access.iter_analysis_candidates.call_args_list == [
+        mock.call(launch, [request_items[0]], 1),
+        mock.call(launch, [request_items[1]], 1),
+    ]
+    assert [request_item for request_item, _ in results] == request_items
+    assert [get_ids(found) for _, found in results] == [["3"], ["3"]]
+
+
 @pytest.mark.parametrize("all_messages_should_match, expected_ids", [(False, ["2", "3"]), (True, ["3"])])
 async def test_auto_analysis_all_messages_should_match(all_messages_should_match: bool, expected_ids: list[str]):
     analyzer_config = AnalyzerConf(numberOfLogLines=-1, allMessagesShouldMatch=all_messages_should_match)

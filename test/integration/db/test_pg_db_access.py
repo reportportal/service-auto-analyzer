@@ -22,6 +22,7 @@ import os
 import uuid
 from datetime import datetime, timedelta
 from typing import AsyncIterator, Optional
+from unittest import mock
 
 import pytest
 from sqlalchemy import text
@@ -48,6 +49,7 @@ from app.commons.model.test_item_index import (
 )
 from app.db import pg_client
 from app.db.pg_db_access import ALL_FIELDS, FieldSelection, PgDbAccess
+from app.db.query_builder import ANALYSIS_QUERY_SIZE
 from test import collect
 
 PROJECT_ID = 1
@@ -715,6 +717,37 @@ async def test_find_similar_items_for_training(db: PgDbAccess):
     assert [sorted(hit.source.test_item_id for hit in hits) for hits in analysis] == [["pb"], []]
 
 
+@pytest.mark.parametrize("model_type", [ModelType.suggestion, ModelType.auto_analysis])
+async def test_find_similar_items_for_training_searches_requests_of_a_launch_together(
+    db: PgDbAccess, model_type: ModelType
+):
+    await db.index_test_items(
+        PROJECT_ID,
+        [
+            make_item("pb", [make_log("1", terms(5))], issue_type="pb001", launch_id=LAUNCH_ID),
+            make_item("ab", [make_log("2", terms(5))], issue_type="ab001", launch_id=LAUNCH_ID + 1),
+            make_item("si", [make_log("3", terms(5))], issue_type="si001", launch_id=LAUNCH_ID + 2),
+        ],
+    )
+    log = make_log("r", terms(5))
+    requests = [
+        (request_item(log), "ab001"),
+        (request_item(log).model_copy(update={"launch_id": str(LAUNCH_ID + 1)}), "ab001"),
+        (request_item(log), "ab001"),
+        (request_item(log), "pb001"),
+    ]
+    expected = [await db.find_similar_items_for_training(PROJECT_ID, model_type, [request]) for request in requests]
+
+    with mock.patch.object(db, "_run_item_searches", wraps=db._run_item_searches) as run_mock:
+        found = await db.find_similar_items_for_training(PROJECT_ID, model_type, requests)
+
+    # One group per launch and excluded issue type
+    assert [[position for position, _ in call.args[2]] for call in run_mock.call_args_list] == [[0, 2], [1], [3]]
+    assert [[hit.source.test_item_id for hit in hits] for hits in found] == [
+        [hit.source.test_item_id for hit in hits[0]] for hits in expected
+    ]
+
+
 # Clustering
 
 
@@ -894,6 +927,39 @@ async def test_deleted_logs_change_the_signature(db: PgDbAccess, engine: AsyncEn
     assert await analysis_ids(db, make_launch(), request_item(make_log("r", terms(5)))) == ["1"]
 
 
+@pytest.mark.parametrize("deletion", ["log_ids", "log_time"])
+async def test_deleting_the_last_logs_releases_merged_log_contents(
+    db: PgDbAccess, engine: AsyncEngine, app_config: ApplicationConfig, deletion: str
+):
+    await db.index_test_items(
+        PROJECT_ID,
+        [
+            make_item(
+                "1",
+                [make_log("11", "alpha bravo", log_time="2025-01-01 00:00:00")],
+                merged_small_logs=[MergedLogData(log_ids=["11"], log_level=40000, whole_message="charlie delta")],
+            ),
+            make_item(
+                "2",
+                [make_log("21", "echo", log_time="2025-01-05 00:00:00")],
+                merged_small_logs=[MergedLogData(log_ids=["21"], log_level=40000, whole_message="foxtrot")],
+            ),
+        ],
+    )
+
+    if deletion == "log_ids":
+        assert await db.delete_logs_by_ids(PROJECT_ID, ["11"]) == 1
+    else:
+        assert await db.delete_by_log_time_range(PROJECT_ID, "2025-01-01 00:00:00", "2025-01-03 00:00:00") == 1
+
+    # Deleting Test Item 1 deletes its merged log too, the contents of both are released
+    assert await count_rows(engine, app_config, "test_item") == 1
+    assert await count_rows(engine, app_config, "merged_log") == 1
+    assert await count_rows(engine, app_config, "log_content") == 2
+    assert await term_counts(engine, app_config, "log.message") == {"": 1, "echo": 1}
+    assert await term_counts(engine, app_config, "merged_log.whole_message") == {"": 1, "foxtrot": 1}
+
+
 async def test_merged_logs_are_stored_as_contents(db: PgDbAccess, engine: AsyncEngine, app_config: ApplicationConfig):
     merged = MergedLogData(log_ids=["11"], log_level=40000, whole_message="alpha bravo", potential_status_codes="404")
     await db.index_test_items(
@@ -974,6 +1040,51 @@ async def test_analysis_time_decay_on_both_sides_of_the_request_time(db: PgDbAcc
 
     # Test Items after the request time decay as ones before it, the closest ones are the best
     assert found == ["earlier", *[f"later{i:02d}" for i in range(29)]]
+
+
+REQUEST_START_TIME = datetime(2025, 2, 1)
+
+
+def later_item(test_item_id: str, after_request: timedelta) -> TestItemIndexData:
+    start_time = (REQUEST_START_TIME + after_request).strftime("%Y-%m-%d %H:%M:%S")
+    return same_test(make_item(test_item_id, [make_log(f"{test_item_id}-log", terms(5))], start_time=start_time))
+
+
+@pytest.mark.parametrize(
+    ("items", "expected"),
+    [
+        # Time decay starts after a day, Test Items of the first day have the same score: the latest ones are the best
+        (
+            [later_item(f"m{i:02d}", timedelta(minutes=i)) for i in range(1, ANALYSIS_QUERY_SIZE + 2)],
+            [f"m{i:02d}" for i in range(ANALYSIS_QUERY_SIZE + 1, 1, -1)],
+        ),
+        # Time decay does not go below its lowest multiplier, reached after about 71 days with the default decay
+        (
+            [later_item(f"d{i:03d}", timedelta(days=100 + i)) for i in range(1, ANALYSIS_QUERY_SIZE + 2)],
+            [f"d{i:03d}" for i in range(ANALYSIS_QUERY_SIZE + 1, 1, -1)],
+        ),
+        # Decayed Test Items with the same start time are ordered by the identifier, the greatest first
+        (
+            [later_item(f"d{i:02d}", timedelta(days=i)) for i in range(2, ANALYSIS_QUERY_SIZE + 1)]
+            + [later_item(test_item_id, timedelta(days=40)) for test_item_id in ("same-a", "same-b")],
+            [f"d{i:02d}" for i in range(2, ANALYSIS_QUERY_SIZE + 1)] + ["same-b"],
+        ),
+    ],
+    ids=["first-day", "lowest-decay", "same-start-time"],
+)
+async def test_analysis_later_test_items_with_the_same_score_are_the_latest_ones(
+    db: PgDbAccess, items: list[TestItemIndexData], expected: list[str]
+):
+    await db.index_test_items(PROJECT_ID, items)
+
+    found = await analysis_ids(
+        db,
+        make_launch(),
+        request_item(make_log("r", terms(5)), start_time=REQUEST_START_TIME.strftime("%Y-%m-%d %H:%M:%S")),
+    )
+
+    # The order of found Test Items: the score, then the latest start time, then the greatest identifier
+    assert found == expected
 
 
 async def test_search_reads_signatures_until_none_can_beat_found_items(

@@ -105,6 +105,45 @@ def build_script_update_body(
     }
 
 
+def build_log_removal_body(
+    index_name: str, source: TestItemIndexData, predicate: Callable[[LogData], bool]
+) -> tuple[int, Optional[dict[str, Any]]]:
+    """
+    Build a bulk operation body, which removes logs matching predicate from a Test Item, or the Test Item itself if no
+    logs remain.
+
+    :param index_name: The index name
+    :param source: The Test Item
+    :param predicate: Predicate to decide which logs to remove
+    :return: Number of removed logs, and the bulk operation body, None if no logs are removed
+    """
+    remaining_logs: list[LogData] = []
+    removed_log_ids: set[str] = set()
+    for log in source.logs or []:
+        if predicate(log):
+            removed_log_ids.add(log.log_id)
+        else:
+            remaining_logs.append(log)
+    removed_logs = len(source.logs or []) - len(remaining_logs)
+    if removed_logs == 0:
+        return 0, None
+    if not remaining_logs:
+        return removed_logs, {"_op_type": "delete", "_index": index_name, "_id": source.test_item_id}
+
+    doc: dict[str, Any] = {
+        "logs": [log.model_dump() for log in remaining_logs],
+        "log_count": len(remaining_logs),
+    }
+    if source.merged_small_logs:
+        # Merged entries which contain removed logs are not valid anymore
+        doc["merged_small_logs"] = [
+            merged_log.model_dump()
+            for merged_log in source.merged_small_logs
+            if removed_log_ids.isdisjoint(merged_log.log_ids)
+        ]
+    return removed_logs, {"_op_type": "update", "_index": index_name, "_id": source.test_item_id, "doc": doc}
+
+
 class OsClient:
     """OpenSearch client for Test Item-centric document indexing."""
 
@@ -883,45 +922,10 @@ class OsClient:
         removed_logs = 0
 
         async for hit in self.search(project_id, my_query):
-            source = hit.source
-            logs = list(source.logs or [])
-            remaining_logs: list[LogData] = []
-            removed_log_ids: set[str] = set()
-            removed_from_item = 0
-
-            for log in logs:
-                if predicate(log):
-                    removed_from_item += 1
-                    removed_log_ids.add(log.log_id)
-                else:
-                    remaining_logs.append(log)
-
-            if removed_from_item == 0:
-                continue
-
+            removed_from_item, body = build_log_removal_body(index_name, hit.source, predicate)
             removed_logs += removed_from_item
-            if not remaining_logs:
-                bodies.append({"_op_type": "delete", "_index": index_name, "_id": source.test_item_id})
-            else:
-                doc: dict[str, Any] = {
-                    "logs": [log.model_dump() for log in remaining_logs],
-                    "log_count": len(remaining_logs),
-                }
-                if source.merged_small_logs:
-                    # Merged entries which contain removed logs are not valid anymore
-                    doc["merged_small_logs"] = [
-                        merged_log.model_dump()
-                        for merged_log in source.merged_small_logs
-                        if removed_log_ids.isdisjoint(merged_log.log_ids)
-                    ]
-                bodies.append(
-                    {
-                        "_op_type": "update",
-                        "_index": index_name,
-                        "_id": source.test_item_id,
-                        "doc": doc,
-                    }
-                )
+            if body is not None:
+                bodies.append(body)
 
         if not bodies:
             return removed_logs

@@ -132,3 +132,65 @@ async def test_train_compares_with_model_of_model_chooser(
     )
     assert train_mock.call_count == 2
     assert train_log_info["all"]["baseline_model"] == [expected_folder]
+
+
+BETTER_RESULTS = ([0.5, 0.52, 0.48, 0.51, 0.49], [0.8, 0.82, 0.78, 0.9, 0.81], False, 0.5)
+WORSE_RESULTS = ([0.6, 0.62, 0.58, 0.61, 0.59], [0.3, 0.32, 0.28, 0.31, 0.29], False, 0.4)
+
+
+async def test_train_saves_model_with_better_labels_and_keeps_others() -> None:
+    model_chooser = mock.AsyncMock(spec=ModelChooser)
+    model_chooser.choose_model.return_value = None
+    db_access = mock.Mock()
+    db_access.iter_items_with_issue_history = _iter_items
+    training = DefectTypeModelTraining(APP_CONFIG, DEFAULT_SEARCH_CONFIG, model_chooser, db_access=db_access)
+
+    def train_several_times(_model, label, _data, _random_states, _baseline_model):
+        return BETTER_RESULTS if label == "pb" else WORSE_RESULTS
+
+    with (
+        mock.patch.object(
+            DefectTypeModelTraining, "_train_several_times", side_effect=train_several_times
+        ) as train_mock,
+        mock.patch.object(CustomDefectTypeModel, "save_model") as save_mock,
+    ):
+        _, train_log_info = await training.train(TrainInfo(model_type=ModelType.defect_type, project=PROJECT_ID))
+
+    # The better label is trained once more with the random state of its best result
+    train_mock.assert_any_call(mock.ANY, "pb", mock.ANY, [TRAIN_DATA_RANDOM_STATES[3]], None)
+    assert train_mock.call_count == 3
+    assert train_log_info["pb"]["model_saved"] == 1
+    assert train_log_info["pb"]["new_model_mean_metric"] == pytest.approx(0.822)
+    assert train_log_info["ab"]["model_saved"] == 0
+    assert train_log_info["ab"]["p_value"] < 0.05
+    assert train_log_info["all"]["model_saved"] == 1
+    assert train_log_info["all"]["p_value"] == train_log_info["pb"]["p_value"]
+    assert train_log_info["all"]["data_proportion"] == 0.4
+    assert train_log_info["all"]["bad_data_proportion"] == 0
+    # Means of all labels with enough data, whether their new model part is saved or not
+    assert train_log_info["all"]["baseline_mean_metric"] == pytest.approx((0.5 + 0.6) / 2)
+    assert train_log_info["all"]["new_model_mean_metric"] == pytest.approx((0.822 + 0.3) / 2)
+    model_chooser.delete_old_model.assert_awaited_once_with(ModelType.defect_type, PROJECT_ID)
+    save_mock.assert_awaited_once()
+
+
+async def test_train_keeps_baseline_model_without_better_labels() -> None:
+    model_chooser = mock.AsyncMock(spec=ModelChooser)
+    model_chooser.choose_model.return_value = None
+    db_access = mock.Mock()
+    db_access.iter_items_with_issue_history = _iter_items
+    training = DefectTypeModelTraining(APP_CONFIG, DEFAULT_SEARCH_CONFIG, model_chooser, db_access=db_access)
+
+    with (
+        mock.patch.object(DefectTypeModelTraining, "_train_several_times", return_value=WORSE_RESULTS) as train_mock,
+        mock.patch.object(CustomDefectTypeModel, "save_model") as save_mock,
+    ):
+        _, train_log_info = await training.train(TrainInfo(model_type=ModelType.defect_type, project=PROJECT_ID))
+
+    assert train_mock.call_count == 2
+    assert train_log_info["all"]["model_saved"] == 0
+    assert train_log_info["all"]["bad_data_proportion"] == 0
+    assert train_log_info["all"]["baseline_mean_metric"] == pytest.approx(0.6)
+    assert train_log_info["all"]["new_model_mean_metric"] == pytest.approx(0.3)
+    model_chooser.delete_old_model.assert_not_called()
+    save_mock.assert_not_called()

@@ -22,7 +22,8 @@ from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model_chooser import ModelChooser
 from app.db.db_access import DbAccess
 from app.ml.models import BoostingDecisionMaker, CustomBoostingDecisionMaker
-from app.ml.training.train_analysis_model import METRIC, AnalysisModelTraining
+from app.ml.training import TRAIN_DATA_RANDOM_STATES
+from app.ml.training.train_analysis_model import METRIC, AnalysisModelTraining, average_metric_results
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
 
 PROJECT_ID = 123
@@ -63,8 +64,13 @@ def _make_model_chooser(
     return model_chooser
 
 
+BAD_DATA_RESULTS: tuple[dict[str, list[float]], dict[str, list[float]], bool, float] = ({}, {METRIC: []}, True, 0.0)
+
+
 async def _train(
-    model_chooser: mock.AsyncMock, search_cfg: SearchConfig = DEFAULT_SEARCH_CONFIG
+    model_chooser: mock.AsyncMock,
+    search_cfg: SearchConfig = DEFAULT_SEARCH_CONFIG,
+    train_results: tuple[dict[str, list[float]], dict[str, list[float]], bool, float] = BAD_DATA_RESULTS,
 ) -> tuple[mock.MagicMock, dict[str, Any]]:
     training = AnalysisModelTraining(
         APP_CONFIG, search_cfg, ModelType.auto_analysis, model_chooser, db_access=mock.Mock(spec=DbAccess)
@@ -72,9 +78,8 @@ async def _train(
     with (
         mock.patch.object(AnalysisModelTraining, "_query_data", return_value=[]),
         mock.patch.object(AnalysisModelTraining, "_featurize_data", return_value=([], [])),
-        mock.patch.object(
-            AnalysisModelTraining, "_train_several_times", return_value=({}, {METRIC: []}, True, 0.0)
-        ) as train_mock,
+        mock.patch.object(AnalysisModelTraining, "_train_several_times", return_value=train_results) as train_mock,
+        mock.patch.object(CustomBoostingDecisionMaker, "save_model"),
     ):
         _, train_log_info = await training.train(TrainInfo(model_type=ModelType.auto_analysis, project=PROJECT_ID))
     return train_mock, train_log_info
@@ -112,5 +117,45 @@ async def test_configured_features_override_global_ones() -> None:
 
 
 async def test_train_fails_without_global_model_and_configured_features() -> None:
+    model_chooser = _make_model_chooser(None, None)
     with pytest.raises(ValueError, match="No feature config found"):
-        await _train(_make_model_chooser(None, None))
+        await _train(model_chooser)
+
+
+async def test_train_saves_better_model_trained_with_best_random_state() -> None:
+    model_chooser = _make_model_chooser(None, _global_model())
+    baseline_results = {METRIC: [0.5, 0.52, 0.48, 0.51, 0.49]}
+    new_results = {METRIC: [0.8, 0.82, 0.78, 0.9, 0.81]}
+
+    train_mock, train_log_info = await _train(model_chooser, train_results=(baseline_results, new_results, False, 0.5))
+
+    assert train_mock.call_args_list[1] == mock.call(mock.ANY, [], [], [TRAIN_DATA_RANDOM_STATES[3]], mock.ANY)
+    assert train_mock.call_count == 2
+    assert train_log_info[METRIC]["model_saved"] == 1
+    assert train_log_info[METRIC]["new_model_mean_metric"] == pytest.approx(0.822)
+    assert train_log_info[METRIC]["baseline_mean_metric"] == pytest.approx(0.5)
+    assert train_log_info[METRIC]["data_proportion"] == 0.5
+    model_chooser.delete_old_model.assert_awaited_once_with(ModelType.auto_analysis, PROJECT_ID)
+
+
+async def test_train_does_not_save_worse_model() -> None:
+    model_chooser = _make_model_chooser(None, _global_model())
+    baseline_results = {METRIC: [0.6, 0.62, 0.58, 0.61, 0.59]}
+    new_results = {METRIC: [0.3, 0.32, 0.28, 0.31, 0.29]}
+
+    train_mock, train_log_info = await _train(model_chooser, train_results=(baseline_results, new_results, False, 0.5))
+
+    train_mock.assert_called_once()
+    assert train_log_info[METRIC]["model_saved"] == 0
+    assert train_log_info[METRIC]["new_model_mean_metric"] == pytest.approx(0.3)
+    model_chooser.delete_old_model.assert_not_called()
+
+
+def test_average_metric_results_of_one_metric_are_its_results() -> None:
+    assert average_metric_results({METRIC: [0.1, 0.2]}) == [0.1, 0.2]
+
+
+def test_average_metric_results_are_means_of_metrics_per_train_run() -> None:
+    results = average_metric_results({METRIC: [0.9, 0.4], "precision": [0.6, 0.6], "recall": [0.3, 0.8]})
+
+    assert results == pytest.approx([0.6, 0.6])

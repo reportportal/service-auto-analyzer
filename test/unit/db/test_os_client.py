@@ -19,6 +19,7 @@ from app.db.os_client import (
     REMOVE_LOGS_SCRIPT,
     TEST_ITEM_INDEX_MAPPINGS_FILE,
     OsClient,
+    build_log_removal_body,
     get_test_item_index_name,
 )
 from app.utils import file_utils
@@ -823,6 +824,43 @@ async def test_delete_by_log_time_range_deletes_empty_items(monkeypatch, os_clie
     assert len(captured_bodies) == 1
     assert captured_bodies[0]["_op_type"] == "delete"
     assert captured_bodies[0]["_id"] == test_item.test_item_id
+
+
+def test_build_log_removal_body_skips_item_without_matching_logs(test_item):
+    assert build_log_removal_body("index", test_item, lambda _: False) == (0, None)
+
+
+def test_build_log_removal_body_deletes_item_without_remaining_logs(test_item):
+    removed, body = build_log_removal_body("index", test_item, lambda _: True)
+
+    assert removed == 1
+    assert body == {"_op_type": "delete", "_index": "index", "_id": "ti-1"}
+
+
+def test_build_log_removal_body_updates_logs_and_drops_merged_logs_with_removed_ones(test_item):
+    kept_log = test_item.logs[0].model_copy(update={"log_id": "2"})
+    removed_log = test_item.logs[0].model_copy(update={"log_id": "3"})
+    kept_merged_log = MergedLogData(log_ids=["1", "2"], log_level=40000)
+    item = test_item.model_copy(
+        update={
+            "logs": [test_item.logs[0], kept_log, removed_log],
+            "merged_small_logs": [kept_merged_log, MergedLogData(log_ids=["2", "3"], log_level=40000)],
+        }
+    )
+
+    removed, body = build_log_removal_body("index", item, lambda log: log.log_id == "3")
+
+    assert removed == 1
+    assert body == {
+        "_op_type": "update",
+        "_index": "index",
+        "_id": "ti-1",
+        "doc": {
+            "logs": [test_item.logs[0].model_dump(), kept_log.model_dump()],
+            "log_count": 2,
+            "merged_small_logs": [kept_merged_log.model_dump()],
+        },
+    }
 
 
 def test_create_os_client_passes_tls_settings(monkeypatch, app_config):

@@ -323,6 +323,78 @@ class DefectTypeModelTraining:
     ) -> tuple[list[float], list[float], bool, float]:
         return train_several_times(new_model, label, data, random_states, baseline_model)
 
+    @staticmethod
+    def _is_new_model_better(
+        baseline_model_results: list[float], new_model_results: list[float], label_info: dict[str, Any]
+    ) -> bool:
+        """Compare results of the new model part of a label with the baseline ones, and put the statistics into the
+        train log of the label.
+
+        :param baseline_model_results: F1 metric of the baseline model in each train run
+        :param new_model_results: F1 metric of the new model in each train run
+        :param label_info: Train log of the label
+        :return: Whether the new model part is significantly better than the baseline one
+        """
+        LOGGER.debug(f"Baseline test results {baseline_model_results}")
+        LOGGER.debug(f"New model test results {new_model_results}")
+        _, p_value = stats.f_oneway(baseline_model_results, new_model_results)
+        if p_value is None or math.isnan(p_value):
+            p_value = np.float64(1.0)
+        label_info["p_value"] = p_value
+        baseline_mean_f1 = np.mean(baseline_model_results)
+        mean_f1 = np.mean(new_model_results)
+        label_info["baseline_mean_metric"] = baseline_mean_f1
+        label_info["new_model_mean_metric"] = mean_f1
+        LOGGER.info(
+            f"Model training validation results: p-value={p_value:.3f}; mean F1 metric "
+            f"baseline={baseline_mean_f1:.3f}; mean new model={mean_f1:.3f}."
+        )
+        return bool(p_value < MIN_P_VALUE and mean_f1 > baseline_mean_f1 and mean_f1 >= 0.4)
+
+    def _train_label(
+        self,
+        new_model: DefectTypeModel,
+        label: str,
+        train_data: list[TrainingEntry[str]],
+        baseline_model: Optional[DefectTypeModel],
+        label_info: dict[str, Any],
+    ) -> tuple[bool, float]:
+        """Train the new model part of a label, keep it if it is better than the baseline one, or copy the baseline
+        one otherwise.
+
+        :param new_model: The new model
+        :param label: The label to train
+        :param train_data: Balanced train data, see `balance_data`
+        :param baseline_model: The model the new one is compared with
+        :param label_info: Train log of the label
+        :return: Whether the new model part is kept, and the proportion of binary labels in the train data
+        """
+        time_training = monotonic()
+        LOGGER.info(f"Label to train the model {label}")
+
+        baseline_model_results, new_model_results, bad_data_proportion, proportion_binary_labels = (
+            self._train_several_times(new_model, label, train_data, TRAIN_DATA_RANDOM_STATES, baseline_model)
+        )
+        use_custom_model = not bad_data_proportion and self._is_new_model_better(
+            baseline_model_results, new_model_results, label_info
+        )
+        label_info["bad_data_proportion"] = int(bad_data_proportion)
+
+        if use_custom_model:
+            LOGGER.debug(f"Custom model {label} should be saved")
+            max_train_result_idx = int(np.argmax(new_model_results))
+            best_random_state = TRAIN_DATA_RANDOM_STATES[max_train_result_idx]
+
+            LOGGER.info(f"Perform final training with random state: {best_random_state}")
+            self._train_several_times(new_model, label, train_data, [best_random_state], baseline_model)
+            label_info["model_saved"] = 1
+        else:
+            label_info["model_saved"] = 0
+            if baseline_model:
+                copy_model_part_from_baseline(label, new_model, baseline_model)
+        label_info["time_spent"] += monotonic() - time_training
+        return use_custom_model, proportion_binary_labels
+
     async def train(self, project_info: TrainInfo) -> tuple[int, dict[str, dict[str, Any]]]:
         start_time = monotonic()
         model_name = f'{project_info.model_type.name}_model_{datetime.now().strftime("%Y-%m-%d")}'
@@ -351,60 +423,23 @@ class DefectTypeModelTraining:
         p_value_max = 0.0
         all_bad_data = 1
         custom_models = []
-        f1_chosen_models = []
+        f1_new_models = []
         f1_baseline_models = []
 
         unique_labels = {entry.issue_type for entry in data if entry.issue_type}
         for label in unique_labels:
-            time_training = monotonic()
-            LOGGER.info(f"Label to train the model {label}")
-
-            baseline_model_results, new_model_results, bad_data_proportion, proportion_binary_labels = (
-                self._train_several_times(new_model, label, train_data, TRAIN_DATA_RANDOM_STATES, baseline_model)
+            label_info = train_log_info[label]
+            use_custom_model, proportion_binary_labels = self._train_label(
+                new_model, label, train_data, baseline_model, label_info
             )
             data_proportion_min = min(proportion_binary_labels, data_proportion_min)
-
-            use_custom_model = False
-            if not bad_data_proportion:
-                LOGGER.debug(f"Baseline test results {baseline_model_results}")
-                LOGGER.debug(f"New model test results {new_model_results}")
-                _, p_value = stats.f_oneway(baseline_model_results, new_model_results)
-                if p_value is None or math.isnan(p_value):
-                    p_value = np.float64(1.0)
-                train_log_info[label]["p_value"] = p_value
-                baseline_mean_f1 = np.mean(baseline_model_results)
-                mean_f1 = np.mean(new_model_results)
-                train_log_info[label]["baseline_mean_metric"] = baseline_mean_f1
-                train_log_info[label]["new_model_mean_metric"] = mean_f1
-
-                if p_value < MIN_P_VALUE and mean_f1 > baseline_mean_f1 and mean_f1 >= 0.4:
-                    p_value_max = max(p_value_max, p_value)
-                    use_custom_model = True
+            if not label_info["bad_data_proportion"]:
                 all_bad_data = 0
-                LOGGER.info(
-                    f"Model training validation results: p-value={p_value:.3f}; mean F1 metric "
-                    f"baseline={baseline_mean_f1:.3f}; mean new model={mean_f1:.3f}."
-                )
-            train_log_info[label]["bad_data_proportion"] = int(bad_data_proportion)
-
+                f1_baseline_models.append(label_info["baseline_mean_metric"])
+                f1_new_models.append(label_info["new_model_mean_metric"])
             if use_custom_model:
-                LOGGER.debug(f"Custom model {label} should be saved")
-                max_train_result_idx = int(np.argmax(new_model_results))
-                best_random_state = TRAIN_DATA_RANDOM_STATES[max_train_result_idx]
-
-                LOGGER.info(f"Perform final training with random state: {best_random_state}")
-                self._train_several_times(new_model, label, train_data, [best_random_state], baseline_model)
-
-                train_log_info[label]["model_saved"] = 1
+                p_value_max = max(p_value_max, label_info["p_value"])
                 custom_models.append(label)
-            else:
-                train_log_info[label]["model_saved"] = 0
-                if baseline_model:
-                    copy_model_part_from_baseline(label, new_model, baseline_model)
-                if train_log_info[label]["baseline_mean_metric"] > 0.001:
-                    f1_baseline_models.append(train_log_info[label]["baseline_mean_metric"])
-                    f1_chosen_models.append(train_log_info[label]["baseline_mean_metric"])
-            train_log_info[label]["time_spent"] += monotonic() - time_training
 
         LOGGER.debug(f"Custom models were for labels: {custom_models}")
         if len(custom_models):
@@ -419,7 +454,7 @@ class DefectTypeModelTraining:
         train_log_info["all"]["time_spent"] = time_spent
         train_log_info["all"]["data_proportion"] = data_proportion_min
         train_log_info["all"]["baseline_mean_metric"] = np.mean(f1_baseline_models) if f1_baseline_models else 0.0
-        train_log_info["all"]["new_model_mean_metric"] = np.mean(f1_chosen_models) if f1_chosen_models else 0.0
+        train_log_info["all"]["new_model_mean_metric"] = np.mean(f1_new_models) if f1_new_models else 0.0
         train_log_info["all"]["bad_data_proportion"] = all_bad_data
         for label in train_log_info:
             train_log_info[label]["gather_date"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

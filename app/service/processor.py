@@ -114,31 +114,34 @@ async def sleep(seconds: Any) -> None:
     await asyncio.sleep(seconds)
 
 
-async def log_remove_models_warning(data: Any) -> None:
+# Route handlers are awaited by `ServiceProcessor.process`, so the ones without I/O are async too
+
+
+async def log_remove_models_warning(data: Any) -> None:  # NOSONAR
     LOGGER.warning(f"Deprecated 'remove_models' route called with {json.dumps(data)}")
 
 
-async def log_get_model_info_warning(data: Any) -> None:
+async def log_get_model_info_warning(data: Any) -> None:  # NOSONAR
     LOGGER.warning(f"Deprecated 'get_model_info' route called with {json.dumps(data)}")
 
 
-async def log_suggest_info_index_warning(s: list[SuggestAnalysisResult]) -> list[Reply]:
+async def log_suggest_info_index_warning(s: list[SuggestAnalysisResult]) -> list[Reply]:  # NOSONAR
     json_str = to_json_list(s)
-    LOGGER.warning("Deprecated 'index_suggest_info' route called with: " + json_str)
+    LOGGER.warning(f"Deprecated 'index_suggest_info' route called with: {json_str}")
     return [Reply(json.dumps({}))]
 
 
-async def log_suggest_info_remove_warning(s: int) -> list[Reply]:
+async def log_suggest_info_remove_warning(s: int) -> list[Reply]:  # NOSONAR
     LOGGER.warning(f"Deprecated 'remove_suggest_info' route called with: {s}")
     return [Reply(str(s))]
 
 
-async def log_suggest_info_update_warning(s: Any) -> list[Reply]:
+async def log_suggest_info_update_warning(s: Any) -> list[Reply]:  # NOSONAR
     LOGGER.warning(f"Deprecated 'update_suggest_info' route called with: {json.dumps(s)}")
     return [Reply(json.dumps(1))]
 
 
-async def echo(data: Any) -> list[Reply]:
+async def echo(data: Any) -> list[Reply]:  # NOSONAR
     """Test route: reply with the request body."""
     return [Reply(str(data))]
 

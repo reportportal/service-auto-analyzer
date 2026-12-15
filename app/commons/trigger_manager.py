@@ -72,7 +72,7 @@ class TriggerManager:
     def does_trigger_exist(self, model: ModelType) -> bool:
         return model in self._triggers
 
-    async def _create_training(self, model: ModelType) -> Any:
+    def _create_training(self, model: ModelType) -> Any:
         if model is ModelType.defect_type:
             return DefectTypeModelTraining(
                 self._app_config, self._search_cfg, self._model_chooser, db_access=self._db_access
@@ -81,7 +81,7 @@ class TriggerManager:
             self._app_config, self._search_cfg, model, self._model_chooser, db_access=self._db_access
         )
 
-    async def get_trigger_info(self, model: ModelType) -> tuple[RetrainingTriggering, Any]:
+    def get_trigger_info(self, model: ModelType) -> tuple[RetrainingTriggering, Any]:
         """Get the trigger and the training of a model type, the training is created on the first call.
 
         :param model: The model type
@@ -89,7 +89,7 @@ class TriggerManager:
         """
         training = self._trainings.get(model)
         if training is None:
-            training = await self._create_training(model)
+            training = self._create_training(model)
             self._trainings[model] = training
         return self._triggers[model], training
 

@@ -488,6 +488,33 @@ def _pick(row: dict[str, Any], names: Iterable[str]) -> dict[str, Any]:
     return {name: row[name] for name in names if name in row and row[name] is not None}
 
 
+def _read_stored_items(rows: Iterable[tuple[Any, ...]]) -> list[StoredItem]:
+    """Build stored Test Items of the rows of a fetch query: Test Items and the contents their logs refer to.
+
+    :param rows: Rows (kind, JSON payload) of the fetch query
+    :return: Stored Test Items, their logs have the fields of their contents
+    """
+    contents: dict[int, dict[str, Any]] = {}
+    items: list[StoredItem] = []
+    for kind, payload in rows:
+        data = json.loads(payload) if isinstance(payload, str) else payload
+        if kind == FETCHED_CONTENT:
+            contents[int(data.pop("content_id"))] = data
+        else:
+            items.append(
+                StoredItem(
+                    data["fields"],
+                    data.get("logs") or [],
+                    data.get("merged_logs") or [],
+                    data.get("issue_history") or [],
+                )
+            )
+    for item in items:
+        for log in [*item.logs, *item.merged_logs]:
+            log.update(contents.get(log["content_id"], {}))
+    return items
+
+
 @dataclass(frozen=True)
 class TermRequest:
     """Request text to build a term query of, for the given term statistics field."""
@@ -622,6 +649,45 @@ class SignatureRead:
     signature: ScoredSignature
     read_classes: tuple[bool, ...]
     """Whether to read each boost class, the ones which can not have better Test Items than found are not read."""
+
+
+def _index_searches_by_content(states: Sequence[SearchState]) -> dict[int, list[SearchState]]:
+    """Index searches by their matched contents.
+
+    :param states: Searches with matched contents
+    :return: Content IDs mapped to the searches which match them, every search once
+    """
+    searches_by_content: dict[int, list[SearchState]] = {}
+    for state in states:
+        for contents in state.matched.values():
+            for content_id in contents:
+                users = searches_by_content.setdefault(content_id, [])
+                if not users or users[-1] is not state:
+                    users.append(state)
+    return searches_by_content
+
+
+def _build_inner_hits(state: SearchState, item: StoredItem) -> dict[str, list[dict[str, Any]]]:
+    """Build inner hits of a found Test Item: its best logs per request log.
+
+    :param state: The search with matched contents
+    :param item: The found Test Item
+    :return: Inner hits, named `log_{i}`
+    """
+    inner_hits: dict[str, list[dict[str, Any]]] = {}
+    for clause in state.search.clauses:
+        contents = state.matched.get(clause.log_index)
+        if not contents:
+            continue
+        logs = sorted(
+            (log for log in item.logs if log["content_id"] in contents),
+            key=partial(_log_order, contents),
+        )
+        if logs:
+            inner_hits[get_log_inner_hits_name(clause.log_index)] = [
+                {"source": _pick(log, INNER_HIT_FIELDS.log_fields)} for log in logs[:INNER_HITS_SIZE]
+            ]
+    return inner_hits
 
 
 class PgDbAccess(DbAccess):
@@ -1115,26 +1181,8 @@ class PgDbAccess(DbAccess):
         """
         stored: dict[str, StoredItem] = {}
         for chunk in _chunks(test_item_ids, self.app_config.esChunkNumber):
-            contents: dict[int, dict[str, Any]] = {}
-            items: list[StoredItem] = []
-            for kind, payload in _rows(
-                await connection.execute(self._build_fetch_query(project_id, chunk, selection))
-            ):
-                data = json.loads(payload) if isinstance(payload, str) else payload
-                if kind == FETCHED_CONTENT:
-                    contents[int(data.pop("content_id"))] = data
-                else:
-                    items.append(
-                        StoredItem(
-                            data["fields"],
-                            data.get("logs") or [],
-                            data.get("merged_logs") or [],
-                            data.get("issue_history") or [],
-                        )
-                    )
-            for item in items:
-                for log in [*item.logs, *item.merged_logs]:
-                    log.update(contents.get(log["content_id"], {}))
+            result = await connection.execute(self._build_fetch_query(project_id, chunk, selection))
+            for item in _read_stored_items(_rows(result)):
                 stored[item.fields["test_item_id"]] = item
         return stored
 
@@ -1697,6 +1745,31 @@ class PgDbAccess(DbAccess):
         :param requests: Request Test Items with search options
         :return: Searches in the order of requests, None for request Test Items without logs to search by
         """
+        term_requests, selections = self._collect_term_requests(requests)
+        term_queries = iter(await self._build_term_queries(connection, project_id, term_requests))
+        searches: list[Optional[ItemSearch]] = []
+        for (request_item, options), selection in zip(requests, selections):
+            if selection is None:
+                searches.append(None)
+                continue
+            message_field, logs = selection
+            searches.append(
+                self._build_item_search(project_id, request_item, options, message_field, logs, term_queries)
+            )
+        return searches
+
+    def _collect_term_requests(
+        self, requests: Sequence[tuple[TestItemIndexData, ItemSearchOptions]]
+    ) -> tuple[list[TermRequest], list[Optional[tuple[str, list[tuple[int, Any]]]]]]:
+        """Choose logs to search by of request Test Items, and collect texts to build term queries of.
+
+        Every chosen log gives a message and a found exceptions request, then every request Test Item with chosen logs
+        gives a test name request; `_build_item_search` takes term queries in the same order.
+
+        :param requests: Request Test Items with search options
+        :return: Term requests, and the message field with chosen logs (index, log) of each request Test Item, None
+                 for request Test Items without logs to search by
+        """
         term_requests: list[TermRequest] = []
         selections: list[Optional[tuple[str, list[tuple[int, Any]]]]] = []
         exceptions_stat_field = get_term_stat_field(ContentKind.LOG, "found_exceptions")
@@ -1729,44 +1802,54 @@ class PgDbAccess(DbAccess):
                     "1",
                 )
             )
-        term_queries = iter(await self._build_term_queries(connection, project_id, term_requests))
+        return term_requests, selections
 
-        searches: list[Optional[ItemSearch]] = []
-        for (request_item, options), selection in zip(requests, selections):
-            if selection is None:
-                searches.append(None)
-                continue
-            message_field, logs = selection
-            clauses = []
-            for log_index, log in logs:
-                message_query = next(term_queries)
-                exceptions_query = next(term_queries)
-                clauses.append(
-                    LogClause(
-                        log_index,
-                        message_query,
-                        exceptions_query if (log.found_exceptions or "").strip() else None,
-                        (log.potential_status_codes or "").strip(),
-                    )
-                )
-            name_query = next(term_queries)
-            searches.append(
-                ItemSearch(
-                    project_id=project_id,
-                    request_item=request_item,
-                    message_field=message_field,
-                    clauses=tuple(clauses),
-                    min_clauses=calculate_min_should_match(options.min_logs_to_match, len(clauses)),
-                    name_query=name_query if (request_item.test_item_name or "").strip() else None,
-                    filter_status_codes=options.builder.filter_by_status_codes,
-                    filter_no_defect=options.filter_no_defect,
-                    exclude_issue_type=options.exclude_issue_type,
-                    constraints=parse_term_clauses(options.constraints, ITEM_TABLE),
-                    size=options.size,
-                    origin=parse_datetime(request_item.start_time),
+    @staticmethod
+    def _build_item_search(
+        project_id: int,
+        request_item: TestItemIndexData,
+        options: ItemSearchOptions,
+        message_field: str,
+        logs: list[tuple[int, Any]],
+        term_queries: Iterator[TermQuery],
+    ) -> ItemSearch:
+        """Build a search of Test Items similar to a request one, see `_collect_term_requests`.
+
+        :param project_id: The project identifier
+        :param request_item: Request Test Item
+        :param options: Search options
+        :param message_field: Message field to search by
+        :param logs: Chosen logs of the request Test Item with their indices
+        :param term_queries: Term queries in the order of term requests, the ones of the search are taken
+        :return: The search
+        """
+        clauses = []
+        for log_index, log in logs:
+            message_query = next(term_queries)
+            exceptions_query = next(term_queries)
+            clauses.append(
+                LogClause(
+                    log_index,
+                    message_query,
+                    exceptions_query if (log.found_exceptions or "").strip() else None,
+                    (log.potential_status_codes or "").strip(),
                 )
             )
-        return searches
+        name_query = next(term_queries)
+        return ItemSearch(
+            project_id=project_id,
+            request_item=request_item,
+            message_field=message_field,
+            clauses=tuple(clauses),
+            min_clauses=calculate_min_should_match(options.min_logs_to_match, len(clauses)),
+            name_query=name_query if (request_item.test_item_name or "").strip() else None,
+            filter_status_codes=options.builder.filter_by_status_codes,
+            filter_no_defect=options.filter_no_defect,
+            exclude_issue_type=options.exclude_issue_type,
+            constraints=parse_term_clauses(options.constraints, ITEM_TABLE),
+            size=options.size,
+            origin=parse_datetime(request_item.start_time),
+        )
 
     def _build_clause_queries(self, states: Sequence[SearchState]) -> list[AnySelect]:
         """Build queries of log contents matching request logs, as `ItemQueryBuilder._build_log_clause` builds clauses.
@@ -1932,13 +2015,7 @@ class PgDbAccess(DbAccess):
         :param states: Searches with matched contents, signatures which match enough request logs are put into them
         :param signatures: Signatures with any matched content
         """
-        searches_by_content: dict[int, list[SearchState]] = {}
-        for state in states:
-            for contents in state.matched.values():
-                for content_id in contents:
-                    users = searches_by_content.setdefault(content_id, [])
-                    if not users or users[-1] is not state:
-                        users.append(state)
+        searches_by_content = _index_searches_by_content(states)
         test_case_boost = abs(self.search_cfg.BoostTestCaseHash)
         named = [len(set(signature.name_lexemes)) for signature in signatures.values() if signature.name_lexemes]
         average_name_length = sum(named) / len(named) if named else 0.0
@@ -1950,26 +2027,42 @@ class PgDbAccess(DbAccess):
                 for user in searches_by_content.get(content_id, ())
             }
             for state in signature_users.values():
-                search = state.search
-                text_score = 0.0
-                matched_clauses = 0
-                for clause_contents in state.matched.values():
-                    best = max(
-                        (clause_contents[content] for content in signature.content_ids if content in clause_contents),
-                        default=None,
-                    )
-                    if best is not None:
-                        text_score += best
-                        matched_clauses += 1
-                if matched_clauses < search.min_clauses:
-                    continue
-                score = text_score + self._score_name(search.name_query, signature.name_lexemes, average_name_length)
-                test_case_hash = search.request_item.test_case_hash
-                if test_case_hash and signature.test_case_hash == test_case_hash:
-                    score += test_case_boost
-                scored[state.position][signature.signature_id] = ScoredSignature(signature.signature_id, score)
+                score = self._score_signature(state, signature, average_name_length, test_case_boost)
+                if score is not None:
+                    scored[state.position][signature.signature_id] = ScoredSignature(signature.signature_id, score)
         for state in states:
             state.signatures = sorted(scored[state.position].values(), key=lambda item: -item.score)
+
+    @classmethod
+    def _score_signature(
+        cls, state: SearchState, signature: SignatureMatch, average_name_length: float, test_case_boost: float
+    ) -> Optional[float]:
+        """Score a signature for a search: the best content per request log, the test name and case hash.
+
+        :param state: The search with matched contents
+        :param signature: The signature
+        :param average_name_length: Average number of lexemes of the names of the candidates
+        :param test_case_boost: Boost of the same test case hash
+        :return: The score, or None if the signature matches fewer request logs than the search requires
+        """
+        search = state.search
+        text_score = 0.0
+        matched_clauses = 0
+        for clause_contents in state.matched.values():
+            best = max(
+                (clause_contents[content] for content in signature.content_ids if content in clause_contents),
+                default=None,
+            )
+            if best is not None:
+                text_score += best
+                matched_clauses += 1
+        if matched_clauses < search.min_clauses:
+            return None
+        score = text_score + cls._score_name(search.name_query, signature.name_lexemes, average_name_length)
+        test_case_hash = search.request_item.test_case_hash
+        if test_case_hash and signature.test_case_hash == test_case_hash:
+            score += test_case_boost
+        return score
 
     @staticmethod
     def _item_filters(search: ItemSearch) -> list[ColumnElement[bool]]:
@@ -2205,6 +2298,37 @@ class PgDbAccess(DbAccess):
                 )
         return classes
 
+    @staticmethod
+    def _next_signature_reads(
+        state: SearchState, size: int, classes: Sequence[ItemClass], max_boost: float, max_decay: float
+    ) -> list[SignatureRead]:
+        """Take the next batch of signatures of a search to read Test Items of, with the boost classes to read.
+
+        :param state: The search with scored signatures, its offset is moved past the taken signatures, or to the end
+                      if no remaining signature can have a Test Item better than the found ones
+        :param size: Number of the best Test Items to find
+        :param classes: Boost classes of Test Items
+        :param max_boost: The greatest boost of the classes
+        :param max_decay: The greatest time decay multiplier
+        :return: Signatures to read Test Items of
+        """
+        rows = []
+        threshold = state.get_threshold(size)
+        batch = state.signatures[state.offset : state.offset + state.batch_size]
+        for signature in batch:
+            if threshold is not None and (signature.score + max_boost) * max_decay < threshold:
+                # Signatures are ordered by score, the remaining ones are not better
+                state.offset = len(state.signatures)
+                break
+            read_classes = tuple(
+                threshold is None or (signature.score + item_class.max_boost) * max_decay >= threshold
+                for item_class in classes
+            )
+            rows.append(SignatureRead(state, signature, read_classes))
+            state.offset += 1
+        state.batch_size = min(state.batch_size * 4, SIGNATURE_BATCH_SIZE)
+        return rows
+
     async def _find_best_items(
         self, connection: AsyncConnection, states: Sequence[SearchState], latest_start: Optional[datetime]
     ) -> None:
@@ -2243,20 +2367,7 @@ class PgDbAccess(DbAccess):
         while pending:
             rows = []
             for state in pending:
-                threshold = state.get_threshold(search.size)
-                batch = state.signatures[state.offset : state.offset + state.batch_size]
-                for signature in batch:
-                    if threshold is not None and (signature.score + max_boost) * max_decay < threshold:
-                        # Signatures are ordered by score, the remaining ones are not better
-                        state.offset = len(state.signatures)
-                        break
-                    read_classes = tuple(
-                        threshold is None or (signature.score + item_class.max_boost) * max_decay >= threshold
-                        for item_class in classes
-                    )
-                    rows.append(SignatureRead(state, signature, read_classes))
-                    state.offset += 1
-                state.batch_size = min(state.batch_size * 4, SIGNATURE_BATCH_SIZE)
+                rows.extend(self._next_signature_reads(state, search.size, classes, max_boost, max_decay))
             queries = []
             if launch_query is not None:
                 # Read with the first signatures
@@ -2293,22 +2404,9 @@ class PgDbAccess(DbAccess):
                 item = stored.get(found_item.test_item_id)
                 if item is None:
                     continue
-                inner_hits: dict[str, list[dict[str, Any]]] = {}
-                for clause in state.search.clauses:
-                    contents = state.matched.get(clause.log_index)
-                    if not contents:
-                        continue
-                    logs = sorted(
-                        (log for log in item.logs if log["content_id"] in contents),
-                        key=partial(_log_order, contents),
-                    )
-                    if logs:
-                        inner_hits[get_log_inner_hits_name(clause.log_index)] = [
-                            {"source": _pick(log, INNER_HIT_FIELDS.log_fields)} for log in logs[:INNER_HITS_SIZE]
-                        ]
                 hits.append(
                     Hit[TestItemIndexData].model_validate(
-                        {"source": item.to_model(ITEM_SEARCH_FIELDS), "inner_hits": inner_hits}
+                        {"source": item.to_model(ITEM_SEARCH_FIELDS), "inner_hits": _build_inner_hits(state, item)}
                     )
                 )
             results[state.position] = hits

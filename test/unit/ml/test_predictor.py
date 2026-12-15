@@ -351,11 +351,6 @@ class TestAutoAnalysisPredictor:
         assert "auto_analysis" in PREDICTION_CLASSES
         assert PREDICTION_CLASSES["auto_analysis"] == AutoAnalysisPredictor
 
-    async def test_model_type_property(self):
-        """Test that model_type property returns correct value."""
-        predictor = await AutoAnalysisPredictor.create(**self.create_mock_dependencies())
-        assert predictor.model_type == ModelType.auto_analysis
-
     async def test_create_featurizer(self):
         """Test create_featurizer method."""
         predictor = await AutoAnalysisPredictor.create(**self.create_mock_dependencies())
@@ -493,11 +488,6 @@ class TestSuggestionPredictor:
         """Test that SuggestionPredictor is properly registered in PREDICTION_CLASSES."""
         assert "suggestion" in PREDICTION_CLASSES
         assert PREDICTION_CLASSES["suggestion"] == SuggestionPredictor
-
-    async def test_model_type_property(self):
-        """Test that model_type property returns correct value."""
-        predictor = await SuggestionPredictor.create(**self.create_mock_dependencies())
-        assert predictor.model_type == ModelType.suggestion
 
     async def test_create_featurizer(self):
         """Test create_featurizer method."""

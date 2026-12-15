@@ -167,11 +167,6 @@ class MlPredictor(Predictor, metaclass=ABCMeta):
             defect_type_model=defect_type_model,  # type: ignore[arg-type]
         )
 
-    @property
-    def model_type(self) -> ModelType:
-        """Return the type of model used by this predictor."""
-        return self.MODEL_TYPE
-
     @abstractmethod
     def create_featurizer(
         self, search_results: tuple[TestItemIndexData, list[Hit[TestItemIndexData]]]

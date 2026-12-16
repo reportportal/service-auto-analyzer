@@ -15,7 +15,7 @@ COPY ./requirements.txt ./requirements.txt
 COPY ./requirements-dev.txt ./requirements-dev.txt
 RUN "${VIRTUAL_ENV}/bin/pip" install --upgrade pip \
     && LIBRARY_PATH=/lib:/usr/lib /bin/sh -c "${VIRTUAL_ENV}/bin/pip install --no-cache-dir -r requirements.txt" \
-    && "${VIRTUAL_ENV}/bin/python3" -c "import nltk, os; d = '/usr/share/nltk_data'; \
+    && "${VIRTUAL_ENV}/bin/python3" -B -c "import nltk, os; d = '/usr/share/nltk_data'; \
         nltk.download(['stopwords', 'wordnet', 'omw-1.4'], d, raise_on_error=True); \
         [os.chmod(os.path.join(r, f), 0o644) for r, _, fs in os.walk(d) for f in fs]"
 RUN "${VIRTUAL_ENV}/bin/pip" install --no-cache-dir -r requirements-dev.txt
@@ -37,7 +37,7 @@ COPY ./Makefile ./Makefile
 RUN "${VIRTUAL_ENV}/bin/pip" install --upgrade pip \
     && "${VIRTUAL_ENV}/bin/pip" install --upgrade setuptools \
     && LIBRARY_PATH=/lib:/usr/lib /bin/sh -c "${VIRTUAL_ENV}/bin/pip install --no-cache-dir -r requirements.txt" \
-    && "${VIRTUAL_ENV}/bin/python3" -c "import nltk, os; d = '/usr/share/nltk_data'; \
+    && "${VIRTUAL_ENV}/bin/python3" -B -c "import nltk, os; d = '/usr/share/nltk_data'; \
         nltk.download(['stopwords', 'wordnet', 'omw-1.4'], d, raise_on_error=True); \
         [os.chmod(os.path.join(r, f), 0o644) for r, _, fs in os.walk(d) for f in fs]"
 ARG APP_VERSION=""
@@ -65,4 +65,4 @@ ENV PATH="${VIRTUAL_ENV}/bin:${PATH}" PYTHONPATH=/backend
 
 # Start server
 CMD ["python", "app/main.py"]
-HEALTHCHECK --interval=1m --timeout=5s --retries=2 CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5001/', timeout=5)"]
+HEALTHCHECK --interval=1m --timeout=5s --retries=2 CMD ["python", "-B", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5001/', timeout=5)"]

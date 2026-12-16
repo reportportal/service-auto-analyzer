@@ -30,6 +30,26 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: rpuser
+          POSTGRES_PASSWORD: rppass
+          POSTGRES_DB: reportportal
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -d reportportal -U rpuser"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      RP_DB_HOST: localhost
+      RP_DB_PORT: 5432
+      RP_DB_USER: rpuser
+      RP_DB_PASS: rppass
+      RP_DB_NAME: reportportal
     steps:
       - name: Checkout repository
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0

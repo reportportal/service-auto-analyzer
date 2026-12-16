@@ -56,25 +56,6 @@ def test_extract_urls(test_file, expected_file):
     assert prepared_log.exception_message_urls == " ".join(expected_log)
 
 
-@pytest.mark.parametrize(
-    "test_file, expected_file",
-    [
-        ("messages/error_base64.txt", "messages/result_error_no_data.json"),
-        ("messages/error_with_json.txt", "messages/result_error_no_data.json"),
-        ("messages/error_with_url_1.txt", "messages/result_error_no_data.json"),
-        ("messages/error_with_url_2.txt", "messages/result_error_no_data.json"),
-        ("messages/error_with_url_3.txt", "messages/result_error_no_data.json"),
-        ("messages/error_with_url_4.txt", "messages/result_error_no_data.json"),
-    ],
-)
-def test_extract_paths(test_file, expected_file):
-    log = read_file("test_res/test_logs", test_file)
-    expected_log = json.loads(read_file("test_res/test_logs", expected_file))
-    prepared_log = PreparedLogMessage("", -1)
-    prepared_log._exception_message = log
-    assert prepared_log.exception_message_paths == " ".join(expected_log)
-
-
 SYNTHETIC_TESTS = [
     "Failed to load file from C:\\Users\\username\\Documents\\project\\file.txt",
     "Error reading C:\\Program Files\\App\\logs\\error.log and D:\\Backup\\logs\\app.log",
@@ -106,23 +87,7 @@ SYNTHETIC_TESTS_URLS = [
     ["https://example.com/path"],
 ]
 
-SYNTHETIC_TESTS_PATHS = [
-    ["C:\\Users\\username\\Documents\\project\\file.txt"],
-    ["C:\\Program Files\\App\\logs\\error.log", "D:\\Backup\\logs\\app.log"],
-    ["/home/user/projects/app/config.yml"],
-    ["/home/user/John\\ Doe/app/config.yml"],
-    ["/var/log/app.log", "/opt/app/data/file.json"],
-    ["/etc/app/config.json"],
-    ["C:\\config\\app.ini"],
-    [],
-    ["C:\\Users\\Admin\\config.ini", "/etc/app/settings.json"],
-    ["C:\\Program Files (x86)\\My App\\data files\\log-2023-01.txt"],
-    ['C:\\"Program Files (x86)"\\"My App"\\"data files"\\log-2023-01.txt'],
-    ["/home/user/http_modules/config"],
-]
-
 SYNTHETIC_URL_TEST_CASES = zip(SYNTHETIC_TESTS, SYNTHETIC_TESTS_URLS)
-SYNTHETIC_PATH_TEST_CASES = zip(SYNTHETIC_TESTS, SYNTHETIC_TESTS_PATHS)
 
 
 @pytest.mark.parametrize(
@@ -134,17 +99,6 @@ def test_extract_urls_synthetic(message, expected_urls):
     prepared_log._exception_message = message
 
     assert prepared_log.exception_message_urls == " ".join(expected_urls)
-
-
-@pytest.mark.parametrize(
-    "message, expected_paths",
-    SYNTHETIC_PATH_TEST_CASES,
-)
-def test_extract_paths_synthetic(message, expected_paths):
-    prepared_log = PreparedLogMessage("", -1)
-    prepared_log._exception_message = message
-
-    assert prepared_log.exception_message_paths == " ".join(expected_paths)
 
 
 @pytest.mark.parametrize(

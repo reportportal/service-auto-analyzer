@@ -20,12 +20,12 @@ request log and a found log, which are taken from the named inner hits of a foun
 """
 
 from collections import defaultdict
-from typing import Any, Collection, Optional
+from typing import Collection, Optional
 
-from app.commons.model.db import Hit
+from app.commons.model.db import Hit, InnerHit
 from app.commons.model.test_item_index import LogData, TestItemIndexData
-from app.commons.query_builder import parse_log_inner_hits_name
 from app.commons.similarity_calculator import SimilarityCalculator
+from app.db.query_builder import parse_log_inner_hits_name
 
 UNSHORTENED_MESSAGE_FIELDS = [
     "detected_message_extended",
@@ -80,30 +80,30 @@ class SimilarityFilter:
         self.all_fields = all_fields
         self.similarity_calculator = similarity_calculator or SimilarityCalculator()
 
+    @staticmethod
     def _get_log_matches(
-        self, hit: Hit[TestItemIndexData], logs_number: int
-    ) -> dict[str, tuple[int, list[tuple[dict[str, Any], LogData]]]]:
-        matches: dict[str, tuple[int, list[tuple[dict[str, Any], LogData]]]] = {}
-        for name, group in (hit.inner_hits or {}).items():
+        hit: Hit[TestItemIndexData], logs_number: int
+    ) -> dict[str, tuple[int, list[InnerHit[LogData]]]]:
+        matches: dict[str, tuple[int, list[InnerHit[LogData]]]] = {}
+        for name, log_hits in (hit.inner_hits or {}).items():
             log_index = parse_log_inner_hits_name(name)
             if log_index is None or log_index >= logs_number:
                 continue
-            raw_hits = (group or {}).get("hits", {}).get("hits", [])
-            matches[name] = (log_index, [(raw_hit, Hit[LogData].from_dict(raw_hit).source) for raw_hit in raw_hits])
+            matches[name] = (log_index, log_hits)
         return matches
 
     def _calculate_similarities(
         self,
         request_logs: list[LogData],
-        all_matches: list[dict[str, tuple[int, list[tuple[dict[str, Any], LogData]]]]],
+        all_matches: list[dict[str, tuple[int, list[InnerHit[LogData]]]]],
     ) -> None:
         """Calculate similarities of all matched pairs in one pass per request log and field, results are cached."""
         found_texts: dict[tuple[int, str], set[str]] = defaultdict(set)
         for matches in all_matches:
-            for log_index, found_logs in matches.values():
-                for _, found_log in found_logs:
+            for log_index, log_hits in matches.values():
+                for log_hit in log_hits:
                     for field in self.fields:
-                        found_texts[(log_index, field)].add(_get_text(found_log, field))
+                        found_texts[(log_index, field)].add(_get_text(log_hit.source, field))
         for (log_index, field), texts in found_texts.items():
             self.similarity_calculator.find_similarity(_get_text(request_logs[log_index], field), sorted(texts))
 
@@ -128,17 +128,18 @@ class SimilarityFilter:
 
     def filter(
         self,
-        search_results: tuple[TestItemIndexData, list[Hit[TestItemIndexData]]],
+        request_item: TestItemIndexData,
+        hits: list[Hit[TestItemIndexData]],
         required_log_indices: Optional[Collection[int]] = None,
-    ) -> tuple[TestItemIndexData, list[Hit[TestItemIndexData]]]:
+    ) -> list[Hit[TestItemIndexData]]:
         """Remove found Test Items without logs similar to the request logs.
 
-        :param search_results: Request Test Item and Test Items found for it
+        :param request_item: Request Test Item
+        :param hits: Test Items found for the request Test Item
         :param required_log_indices: Positions of request logs every one of which must have a similar found log, if
                                      not set, one similar log is enough
-        :return: Request Test Item and copies of the kept found Test Items, with only similar logs in inner hits
+        :return: Copies of the kept found Test Items, with only similar logs in inner hits
         """
-        request_item, hits = search_results
         request_logs = request_item.logs or []
         all_matches = [self._get_log_matches(hit, len(request_logs)) for hit in hits]
         self._calculate_similarities(request_logs, all_matches)
@@ -152,16 +153,15 @@ class SimilarityFilter:
                 if parse_log_inner_hits_name(name) is None
             }
             similar_log_indices: set[int] = set()
-            for name, (log_index, found_logs) in matches.items():
-                similar_raw_hits = [
-                    raw_hit for raw_hit, found_log in found_logs if self.is_similar(request_logs[log_index], found_log)
+            for name, (log_index, log_hits) in matches.items():
+                similar_log_hits = [
+                    log_hit for log_hit in log_hits if self.is_similar(request_logs[log_index], log_hit.source)
                 ]
-                if not similar_raw_hits:
+                if not similar_log_hits:
                     continue
                 similar_log_indices.add(log_index)
-                group = (hit.inner_hits or {}).get(name) or {}
-                inner_hits[name] = {**group, "hits": {**group.get("hits", {}), "hits": similar_raw_hits}}
+                inner_hits[name] = similar_log_hits
             if not similar_log_indices or not required <= similar_log_indices:
                 continue
             filtered_hits.append(hit.model_copy(update={"inner_hits": inner_hits}))
-        return request_item, filtered_hits
+        return filtered_hits

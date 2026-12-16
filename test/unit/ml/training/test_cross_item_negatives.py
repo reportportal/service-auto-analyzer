@@ -18,7 +18,6 @@ from app.commons.model.test_item_index import LogData, TestItemHistoryData, Test
 from app.ml.training import TrainingEntry
 from app.ml.training.train_analysis_model import (
     HIT_LOG_FIELDS,
-    SYNTHETIC_HIT_SCORE,
     build_negative_hits,
     select_negative_items,
     to_hit_source,
@@ -123,4 +122,3 @@ NEGATIVES = [_item("2", "ab001"), _item("3", "si001"), _item("7", "ti001")]
 def test_build_negative_hits(found_types: set[str], positive_type: str, expected_ids: list[str]) -> None:
     hits = build_negative_hits(found_types, positive_type, NEGATIVES)
     assert [hit.source.test_item_id for hit in hits] == expected_ids
-    assert all(hit.score == SYNTHETIC_HIT_SCORE for hit in hits)

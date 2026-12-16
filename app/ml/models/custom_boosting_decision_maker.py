@@ -14,8 +14,8 @@
 
 from typing import Optional, override
 
-from app.commons.object_saving.object_saver import ObjectSaver
 from app.ml.models.boosting_decision_maker import BoostingDecisionMaker
+from app.storage.object_saver import ObjectSaver
 
 
 class CustomBoostingDecisionMaker(BoostingDecisionMaker):
@@ -29,7 +29,8 @@ class CustomBoostingDecisionMaker(BoostingDecisionMaker):
         n_estimators: Optional[int] = None,
         max_depth: Optional[int] = None,
         random_state: Optional[int] = None,
-    ):
+        path: Optional[str] = None,
+    ) -> None:
         super().__init__(
             object_saver,
             "custom boosting model",
@@ -38,6 +39,7 @@ class CustomBoostingDecisionMaker(BoostingDecisionMaker):
             n_estimators=n_estimators,
             max_depth=max_depth,
             random_state=random_state,
+            path=path,
         )
 
     @property

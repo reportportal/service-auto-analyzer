@@ -135,4 +135,5 @@ dmypy.json
 
 # AI agents config files
 AGENTS.md
+CLAUDE.md
 docs/PROMPTS.md

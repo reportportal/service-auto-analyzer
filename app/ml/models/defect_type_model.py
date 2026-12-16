@@ -23,8 +23,8 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics import classification_report, confusion_matrix, f1_score
 
 from app.commons import logging
-from app.commons.object_saving.object_saver import ObjectSaver
 from app.ml.models import MlModel
+from app.storage.object_saver import ObjectSaver
 from app.utils import text_processing
 from app.utils.defaultdict import DefaultDict
 
@@ -91,9 +91,14 @@ class DefectTypeModel(MlModel):
     n_estimators: int
 
     def __init__(
-        self, object_saver: ObjectSaver, tags: str = "global defect type model", *, n_estimators: Optional[int] = None
+        self,
+        object_saver: ObjectSaver,
+        tags: str = "global defect type model",
+        *,
+        n_estimators: Optional[int] = None,
+        path: Optional[str] = None,
     ) -> None:
-        super().__init__(object_saver, tags)
+        super().__init__(object_saver, tags, path=path)
         self._loaded = False
         self.count_vectorizer_models = DefaultDict(get_vectorizer_model)
         self.models = DefaultDict(get_classifier_model)
@@ -108,16 +113,16 @@ class DefectTypeModel(MlModel):
     def is_custom(self) -> bool:
         return False
 
-    def load_model(self) -> None:
+    async def load_model(self) -> None:
         if self.loaded:
             return
-        model = self._load_models(MODEL_FILES)
+        model = await self._load_models(MODEL_FILES)
         self.count_vectorizer_models = DefaultDict(get_vectorizer_model, **model[0])
         self.models = DefaultDict(get_classifier_model, **model[1])
         self._loaded = True
 
-    def save_model(self):
-        self._save_models(zip(MODEL_FILES, [self.count_vectorizer_models, self.models]))
+    async def save_model(self) -> None:
+        await self._save_models(zip(MODEL_FILES, [self.count_vectorizer_models, self.models]))
 
     def train_model(self, name: str, train_data_x: list[str], labels: list[int], random_state: int) -> float:
         self.count_vectorizer_models[name] = TfidfVectorizer(

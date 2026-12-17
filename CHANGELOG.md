@@ -26,6 +26,11 @@
 - With `DISABLE_TRAIN=true` the `train` queue had no consumer and could grow forever, now its messages are discarded, by @HardNorth
 - [Issue #279](https://github.com/reportportal/service-auto-analyzer/issues/279): Health check and read-only index recovery now use the OpenSearch client and honor `ES_VERIFY_CERTS`, `ES_CA_CERT`, `ES_CLIENT_CERT` and `ES_CLIENT_KEY`, by @HardNorth
 
+## [5.15.8]
+### Fixed
+- Issue [#295](https://github.com/reportportal/service-auto-analyzer/issues/295): Excessive connection creation, by @HardNorth
+- Issue [#kubernetes/581](https://github.com/reportportal/kubernetes/issues/581): Memory leak on healthcheck calls, by @HardNorth
+
 ## [5.15.7]
 ### Fixed
 - Several catastrophic backtracking issues in data preparation RegExes, by @HardNorth

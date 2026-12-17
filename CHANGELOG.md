@@ -1,6 +1,10 @@
 # Changelog
 
 ## [Unreleased]
+## [6.0.2]
+### Fixed
+- AMQP connection errors in some rare cases, by @HardNorth
+- Issue [#kubernetes/581](https://github.com/reportportal/kubernetes/issues/581): Memory leak on healthcheck calls, by @HardNorth
 
 ## [6.0.1]
 ### Fixed

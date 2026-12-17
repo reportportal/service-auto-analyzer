@@ -1,6 +1,10 @@
 # Changelog
 
 ## [Unreleased]
+## [6.0.2]
+### Fixed
+- AMQP connection errors in some rare cases, by @HardNorth
+- Issue [#kubernetes/581](https://github.com/reportportal/kubernetes/issues/581): Memory leak on healthcheck calls, by @HardNorth
 
 ## [6.0.1]
 ### Fixed
@@ -25,6 +29,11 @@
 - The indexing log message reported the number of indexed Test Items as seconds, by @HardNorth
 - With `DISABLE_TRAIN=true` the `train` queue had no consumer and could grow forever, now its messages are discarded, by @HardNorth
 - [Issue #279](https://github.com/reportportal/service-auto-analyzer/issues/279): Health check and read-only index recovery now use the OpenSearch client and honor `ES_VERIFY_CERTS`, `ES_CA_CERT`, `ES_CLIENT_CERT` and `ES_CLIENT_KEY`, by @HardNorth
+
+## [5.15.8]
+### Fixed
+- Issue [#295](https://github.com/reportportal/service-auto-analyzer/issues/295): Excessive connection creation, by @HardNorth
+- Issue [#kubernetes/581](https://github.com/reportportal/kubernetes/issues/581): Memory leak on healthcheck calls, by @HardNorth
 
 ## [5.15.7]
 ### Fixed

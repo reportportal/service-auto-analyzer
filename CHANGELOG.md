@@ -1,6 +1,11 @@
 # Changelog
 ## [Unreleased]
 
+## [5.15.8]
+### Fixed
+- Issue [#295](https://github.com/reportportal/service-auto-analyzer/issues/295): Excessive connection creation, by @HardNorth
+- Issue [#kubernetes/581](https://github.com/reportportal/kubernetes/issues/581): Memory leak on healthcheck calls, by @HardNorth
+
 ## [5.15.7]
 ### Fixed
 - Several catastrophic backtracking issues in data preparation RegExes, by @HardNorth

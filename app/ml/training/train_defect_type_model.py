@@ -292,25 +292,13 @@ class DefectTypeModelTraining:
             return model
         return None
 
-    async def _query_data(
-        self, projects: list[int], stat_data_storage: Optional[DefaultDict[str, dict[str, Any]]]
-    ) -> list[TrainingEntry[str]]:
+    async def _query_data(self, projects: list[int]) -> list[TrainingEntry[str]]:
         data: list[TrainingEntry[str]] = []
-        start_time = monotonic()
         for project in projects:
             async for test_item in self.db_access.iter_items_with_issue_history(project, ITEM_FIELDS_TO_RETRIEVE):
                 data.extend(build_entries_from_item(test_item))
 
         LOGGER.debug(f"Data gathered: {len(data)}")
-        if stat_data_storage:
-            label_counts: dict[str, int] = {}
-            for entry in data:
-                if entry.is_positive and entry.issue_type:
-                    label_counts[entry.issue_type] = label_counts.get(entry.issue_type, 0) + 1
-            for label, count in label_counts.items():
-                stat_data_storage[label]["data_size"] = count
-            stat_data_storage["all"]["data_size"] = len(data)
-            stat_data_storage["all"]["time_spent"] = monotonic() - start_time
         return data
 
     def _train_several_times(
@@ -415,7 +403,11 @@ class DefectTypeModelTraining:
         projects = [project_info.project]
         if project_info.additional_projects:
             projects.extend(project_info.additional_projects)
-        data = remove_conflicting_entries(await self._query_data(projects, train_log_info))
+        data = remove_conflicting_entries(await self._query_data(projects))
+        label_counts = Counter(entry.issue_type for entry in data if entry.is_positive and entry.issue_type)
+        for label, count in label_counts.items():
+            train_log_info[label]["data_size"] = count
+        train_log_info["all"]["data_size"] = len(data)
         train_data = balance_data(data)
 
         LOGGER.debug(f"Loaded data for model training {project_info.model_type.name}")

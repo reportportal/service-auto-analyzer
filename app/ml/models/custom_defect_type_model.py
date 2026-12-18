@@ -23,9 +23,22 @@ MODEL_TAG = "custom defect type model"
 class CustomDefectTypeModel(DefectTypeModel):
 
     def __init__(
-        self, object_saver: ObjectSaver, n_estimators: Optional[int] = None, *, path: Optional[str] = None
+        self,
+        object_saver: ObjectSaver,
+        n_estimators: Optional[int] = None,
+        *,
+        min_samples_leaf: Optional[int] = None,
+        max_features: Optional[int | float | str] = None,
+        path: Optional[str] = None,
     ) -> None:
-        super().__init__(object_saver, MODEL_TAG, n_estimators=n_estimators, path=path)
+        super().__init__(
+            object_saver,
+            MODEL_TAG,
+            n_estimators=n_estimators,
+            min_samples_leaf=min_samples_leaf,
+            max_features=max_features,
+            path=path,
+        )
 
     @property
     @override

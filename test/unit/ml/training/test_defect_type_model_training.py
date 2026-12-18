@@ -21,6 +21,7 @@ from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemHistoryData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
 from app.ml.models import CustomDefectTypeModel, DefectTypeModel
+from app.ml.models.defect_type_model import DEFAULT_MAX_FEATURES, DEFAULT_MIN_SAMPLES_LEAF
 from app.ml.training import TRAIN_DATA_RANDOM_STATES
 from app.ml.training.train_defect_type_model import DefectTypeModelTraining
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
@@ -194,3 +195,29 @@ async def test_train_keeps_baseline_model_without_better_labels() -> None:
     assert train_log_info["all"]["new_model_mean_metric"] == pytest.approx(0.3)
     model_chooser.delete_old_model.assert_not_called()
     save_mock.assert_not_called()
+
+
+async def test_train_creates_model_from_balanced_data() -> None:
+    model_chooser = mock.AsyncMock(spec=ModelChooser)
+    model_chooser.choose_model.return_value = None
+    db_access = mock.Mock()
+    db_access.iter_items_with_issue_history = _iter_items
+    training = DefectTypeModelTraining(APP_CONFIG, DEFAULT_SEARCH_CONFIG, model_chooser, db_access=db_access)
+
+    with (
+        mock.patch.object(DefectTypeModelTraining, "_train_several_times", return_value=WORSE_RESULTS) as train_mock,
+        mock.patch.object(DefectTypeModelTraining, "_create_model", wraps=training._create_model) as create_mock,
+    ):
+        await training.train(TrainInfo(model_type=ModelType.defect_type, project=PROJECT_ID))
+
+    create_mock.assert_called_once()
+    project_id, model_folder, train_data = create_mock.call_args.args
+    assert project_id == PROJECT_ID
+    assert model_folder.startswith("defect_type_model/defect_type_model_")
+    # The positive "pb" entry and the history negative "ab" entry, balanced with the positive copied as a negative
+    assert {(entry.issue_type, entry.is_positive) for entry in train_data} == {("pb", True), ("ab", False)}
+    new_model = train_mock.call_args.args[0]
+    assert isinstance(new_model, CustomDefectTypeModel)
+    assert new_model.n_estimators == DEFAULT_SEARCH_CONFIG.DefectTypeModelNumEstimators
+    assert new_model.min_samples_leaf == DEFAULT_MIN_SAMPLES_LEAF
+    assert new_model.max_features == DEFAULT_MAX_FEATURES

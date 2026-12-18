@@ -89,6 +89,8 @@ class DefectTypeModel(MlModel):
     count_vectorizer_models: DefaultDict[str, TfidfVectorizer | DummyVectorizer]
     models: DefaultDict[str, RandomForestClassifier | DummyClassifier]
     n_estimators: int
+    min_samples_leaf: int
+    max_features: int | float | str
 
     def __init__(
         self,
@@ -96,13 +98,29 @@ class DefectTypeModel(MlModel):
         tags: str = "global defect type model",
         *,
         n_estimators: Optional[int] = None,
+        min_samples_leaf: Optional[int] = None,
+        max_features: Optional[int | float | str] = None,
         path: Optional[str] = None,
     ) -> None:
+        """Create the model.
+
+        Parameters are those of the Random Forest of each label, see ``RandomForestClassifier``.
+
+        :param object_saver: Storage of the model files
+        :param tags: Model tags
+        :param n_estimators: Number of trees, ``DEFAULT_N_ESTIMATORS`` if None
+        :param min_samples_leaf: Minimal number of samples in a leaf, ``DEFAULT_MIN_SAMPLES_LEAF`` if None
+        :param max_features: Number of features (int), share of features (float) or rule ("sqrt", "log2") to consider
+                             at each split, ``DEFAULT_MAX_FEATURES`` if None
+        :param path: Path of the model files
+        """
         super().__init__(object_saver, tags, path=path)
         self._loaded = False
         self.count_vectorizer_models = DefaultDict(get_vectorizer_model)
         self.models = DefaultDict(get_classifier_model)
         self.n_estimators = n_estimators if n_estimators is not None else DEFAULT_N_ESTIMATORS
+        self.min_samples_leaf = min_samples_leaf if min_samples_leaf is not None else DEFAULT_MIN_SAMPLES_LEAF
+        self.max_features = max_features if max_features is not None else DEFAULT_MAX_FEATURES
 
     @property
     def loaded(self) -> bool:
@@ -131,12 +149,15 @@ class DefectTypeModel(MlModel):
         transformed_values = self.count_vectorizer_models[name].fit_transform(train_data_x)
         LOGGER.debug(f"Length of train data: {len(labels)}")
         LOGGER.debug(f"Train data label distribution: {Counter(labels)}")
-        LOGGER.debug(f"Train model name: {name}; estimators number: {self.n_estimators}")
+        LOGGER.debug(
+            f"Train model name: {name}; estimators number: {self.n_estimators}; "
+            f"min samples leaf: {self.min_samples_leaf}; max features: {self.max_features}"
+        )
         model = RandomForestClassifier(
             self.n_estimators,
             class_weight="balanced",
-            min_samples_leaf=DEFAULT_MIN_SAMPLES_LEAF,
-            max_features=DEFAULT_MAX_FEATURES,
+            min_samples_leaf=self.min_samples_leaf,
+            max_features=self.max_features,
             random_state=random_state,
         )
         model.fit(transformed_values, labels)

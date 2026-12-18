@@ -442,6 +442,21 @@ class DefectTypeModelTraining:
         label_info["time_spent"] += monotonic() - time_training
         return use_custom_model, proportion_binary_labels
 
+    def _create_model(
+        self, project_id: int, model_folder: str, train_data: list[TrainingEntry[str]]
+    ) -> DefectTypeModel:
+        """Create the model to train.
+
+        :param project_id: The project ID
+        :param model_folder: Folder of the new model files
+        :param train_data: Balanced train data, see ``balance_data``: subclasses can choose model parameters by it
+        :return: The new model, with ``SearchConfig.DefectTypeModelNumEstimators`` trees
+        """
+        return self.model_class(
+            storage.create(self.app_config, project_id, model_folder),
+            n_estimators=self.search_cfg.DefectTypeModelNumEstimators,
+        )
+
     async def train(self, project_info: TrainInfo) -> tuple[int, dict[str, dict[str, Any]]]:
         start_time = monotonic()
         model_name = f'{project_info.model_type.name}_model_{datetime.now().strftime("%Y-%m-%d")}'
@@ -450,10 +465,6 @@ class DefectTypeModelTraining:
         new_model_folder = f"{project_info.model_type.name}_model/{model_name}/"
 
         LOGGER.info(f'Train "{ModelType.defect_type.name}" model using class: {self.model_class.__name__}')
-        new_model = self.model_class(
-            storage.create(self.app_config, project_info.project, new_model_folder),
-            n_estimators=self.search_cfg.DefectTypeModelNumEstimators,
-        )
 
         train_log_info: DefaultDict[str, dict[str, Any]] = DefaultDict(
             lambda _, k: get_info_template(project_info, baseline_model_folder, model_name, k)
@@ -467,6 +478,7 @@ class DefectTypeModelTraining:
             train_log_info[label]["data_size"] = count
         train_log_info["all"]["data_size"] = len(data)
         train_data = balance_data(data)
+        new_model = self._create_model(project_info.project, new_model_folder, train_data)
 
         LOGGER.debug(f"Loaded data for model training {project_info.model_type.name}")
 

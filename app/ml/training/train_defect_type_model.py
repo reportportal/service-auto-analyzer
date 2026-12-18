@@ -141,6 +141,61 @@ def remove_conflicting_entries(data: list[TrainingEntry[str]]) -> list[TrainingE
     return result
 
 
+def _contradicts_manual_labels(
+    entry: TrainingEntry[str], manual_positive: dict[str, set[str]], manual_negative: dict[str, set[str]]
+) -> bool:
+    """Check whether the entry is auto-analyzed and contradicts manual labels of its message.
+
+    :param entry: The entry to check
+    :param manual_positive: Labels each message is manually positive for
+    :param manual_negative: Labels each message is manually negative for
+    :return: True if the entry should be removed
+    """
+    if not entry.is_auto_analyzed:
+        return False
+    positive_labels = manual_positive.get(entry.data, set())
+    if not entry.is_positive:
+        return entry.issue_type in positive_labels
+    if positive_labels and entry.issue_type not in positive_labels:
+        return True
+    return entry.issue_type in manual_negative.get(entry.data, set())
+
+
+def prefer_manual_labels(data: list[TrainingEntry[str]]) -> list[TrainingEntry[str]]:
+    """Remove auto-analyzed entries contradicting manual labels of the same message.
+
+    An auto-analyzed entry is removed if it is positive for a label, while the message is manually positive only for
+    other labels or manually negative for this one; or if it is negative for a label the message is manually positive
+    for. Must be called before ``remove_conflicting_entries``, which otherwise removes the manually analyzed entries of
+    such messages too. An evaluation of the global model showed that this improves the model, see the
+    ``docs/defect-type-model-training-data.md`` document of the training data project.
+
+    :param data: Train data where each entry belongs to the label in its ``issue_type`` field
+    :return: Train data without auto-analyzed entries contradicting manual labels, in the original order
+    """
+    manual_positive: dict[str, set[str]] = defaultdict(set)
+    manual_negative: dict[str, set[str]] = defaultdict(set)
+    for entry in data:
+        if not entry.is_auto_analyzed:
+            (manual_positive if entry.is_positive else manual_negative)[entry.data].add(entry.issue_type)
+    if not manual_positive and not manual_negative:
+        return data
+
+    result: list[TrainingEntry[str]] = []
+    removed_by_label: Counter[str] = Counter()
+    for entry in data:
+        if _contradicts_manual_labels(entry, manual_positive, manual_negative):
+            removed_by_label[entry.issue_type] += 1
+        else:
+            result.append(entry)
+    if removed_by_label:
+        LOGGER.info(
+            f"Removed {len(data) - len(result)} auto-analyzed entries contradicting manual labels: "
+            f"{dict(removed_by_label)}"
+        )
+    return result
+
+
 def _get_log_message(log_data: LogData) -> Optional[str]:
     message = getattr(log_data, DATA_FIELD, None)
     if message is None:
@@ -216,6 +271,7 @@ def build_entries_from_item(test_item: TestItemIndexData) -> list[TrainingEntry[
     if not issue_history:
         return []
     positive_issue_type = normalize_issue_type(issue_history[-1].issue_type)
+    is_auto_analyzed = issue_history[-1].is_auto_analyzed
     if not positive_issue_type or not is_supported_issue_type(positive_issue_type):
         return []
 
@@ -237,6 +293,7 @@ def build_entries_from_item(test_item: TestItemIndexData) -> list[TrainingEntry[
                 project_id=None,
                 issue_type=normalize_base_issue_type(positive_issue_type),
                 is_positive=True,
+                is_auto_analyzed=is_auto_analyzed,
             )
         )
         for negative_issue_type in negative_issue_types:
@@ -246,6 +303,7 @@ def build_entries_from_item(test_item: TestItemIndexData) -> list[TrainingEntry[
                     project_id=None,
                     issue_type=normalize_base_issue_type(negative_issue_type),
                     is_positive=False,
+                    is_auto_analyzed=is_auto_analyzed,
                 )
             )
     return entries
@@ -403,7 +461,7 @@ class DefectTypeModelTraining:
         projects = [project_info.project]
         if project_info.additional_projects:
             projects.extend(project_info.additional_projects)
-        data = remove_conflicting_entries(await self._query_data(projects))
+        data = remove_conflicting_entries(prefer_manual_labels(await self._query_data(projects)))
         label_counts = Counter(entry.issue_type for entry in data if entry.is_positive and entry.issue_type)
         for label, count in label_counts.items():
             train_log_info[label]["data_size"] = count

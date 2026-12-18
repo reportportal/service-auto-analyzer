@@ -56,6 +56,7 @@ class TrainingEntry(Generic[T]):
     project_id: Optional[int]
     issue_type: str
     is_positive: bool
+    is_auto_analyzed: bool = False
 
 
 def select_history_negative_types(

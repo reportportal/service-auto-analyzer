@@ -379,6 +379,7 @@ class DefectTypeModelTraining:
             baseline_model_results, new_model_results, label_info
         )
         label_info["bad_data_proportion"] = int(bad_data_proportion)
+        label_info["data_proportion"] = proportion_binary_labels
 
         if use_custom_model:
             LOGGER.debug(f"Custom model {label} should be saved")

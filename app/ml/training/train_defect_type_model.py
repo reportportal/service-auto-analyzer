@@ -50,6 +50,9 @@ LOGGER = logging.getLogger("analyzerApp.trainingDefectTypeModel")
 MINIMAL_LABEL_PROPORTION = 0.25
 TEST_DATA_PROPORTION = 0.1
 MINIMAL_DATA_LENGTH_FOR_TRAIN = 50
+MIN_LABEL_POSITIVES = 20
+"""Labels with fewer positive entries are not trained, their model parts are copied from the baseline model: an
+evaluation on project data showed that a label's own model is worse than the global one on average below it."""
 MIN_P_VALUE = 0.05
 
 ITEM_FIELDS_TO_RETRIEVE = ["test_item_id", "launch_id", "issue_history", "logs"]
@@ -242,6 +245,15 @@ def copy_model_part_from_baseline(label: str, new_model: DefectTypeModel, baseli
         new_model.models[label] = baseline_model.models[label]
         _count_vectorizer = baseline_model.count_vectorizer_models[label]
         new_model.count_vectorizer_models[label] = _count_vectorizer
+
+
+def get_model_labels(model: DefectTypeModel) -> set[str]:
+    """Get the labels a model has its own parts for.
+
+    :param model: The model
+    :return: Base issue types, like "ab", without the issue type keys cached by predictions, like "ab001"
+    """
+    return {label for label in model.models.keys() if label.isalpha()}
 
 
 def get_info_template(project_info: TrainInfo, baseline_model: str, model_name: str, label: str) -> dict[str, Any]:
@@ -492,6 +504,15 @@ class DefectTypeModelTraining:
         unique_labels = {entry.issue_type for entry in data if entry.issue_type}
         for label in unique_labels:
             label_info = train_log_info[label]
+            if label_counts.get(label, 0) < MIN_LABEL_POSITIVES:
+                LOGGER.info(
+                    f"Label {label} has {label_counts.get(label, 0)} positive entries, less than "
+                    f"{MIN_LABEL_POSITIVES}: it is not trained"
+                )
+                label_info["bad_data_proportion"] = 1
+                if baseline_model:
+                    copy_model_part_from_baseline(label, new_model, baseline_model)
+                continue
             use_custom_model, proportion_binary_labels = self._train_label(
                 new_model, label, train_data, baseline_model, label_info
             )
@@ -503,6 +524,11 @@ class DefectTypeModelTraining:
             if use_custom_model:
                 p_value_max = max(p_value_max, label_info["p_value"])
                 custom_models.append(label)
+
+        if baseline_model:
+            # Without data a label keeps the baseline model part, otherwise the new model predicts nothing for it
+            for label in get_model_labels(baseline_model) - unique_labels:
+                copy_model_part_from_baseline(label, new_model, baseline_model)
 
         LOGGER.debug(f"Custom models were for labels: {custom_models}")
         if len(custom_models):

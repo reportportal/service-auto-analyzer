@@ -27,8 +27,8 @@ from app.ml.training.train_defect_type_model import MIN_LABEL_POSITIVES, DefectT
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
 
 PROJECT_ID = 123
-CUSTOM_MODEL_PATH = "defect_type_model/defect_type_model_2026-12-01/"
-GLOBAL_MODEL_PATH = "res/model/defect_type_model_2026-09-29"
+CUSTOM_MODEL_PATH = "defect_type_model/defect_type_model_2026-12-19/"
+GLOBAL_MODEL_PATH = "res/model/defect_type_model_2026-12-18"
 
 
 def _make_log_data(log_id: str, message: str) -> LogData:
@@ -138,9 +138,9 @@ def _make_model(model_class: type[DefectTypeModel], storage_path: str, path: Opt
 @pytest.mark.parametrize(
     ("baseline_model", "expected_folder"),
     [
-        (_make_model(CustomDefectTypeModel, CUSTOM_MODEL_PATH), "defect_type_model_2026-12-01"),
+        (_make_model(CustomDefectTypeModel, CUSTOM_MODEL_PATH), "defect_type_model_2026-12-19"),
         # The storage of a global model holds its folder in the configuration, model chooser passes it to the model
-        (_make_model(DefectTypeModel, "", GLOBAL_MODEL_PATH), "defect_type_model_2026-09-29"),
+        (_make_model(DefectTypeModel, "", GLOBAL_MODEL_PATH), "defect_type_model_2026-12-18"),
         (None, ""),
     ],
     ids=["custom", "global", "none"],

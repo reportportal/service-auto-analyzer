@@ -241,7 +241,7 @@ async def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> 
     baseline_model = train_mock.call_args.kwargs["baseline_model"]
     assert baseline_model.is_custom is False
     assert new_model.feature_ids == baseline_model.feature_ids
-    assert train_log_info[METRIC]["baseline_model"] == [f"{model_type.name}_model_2026-10-01"]
+    assert train_log_info[METRIC]["baseline_model"] == [model_chooser._global_models[model_type].path.split("/")[-1]]
     # Every Test Item gives one positive and two negative rows, one row per found Test Item
     assert len(labels) == 12
     assert sum(labels) == 4

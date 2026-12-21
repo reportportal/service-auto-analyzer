@@ -6,7 +6,7 @@ from app.commons.model.test_item_index import LogData, TestItemHistoryData, Test
 from app.commons.model_chooser import ModelChooser
 from app.db.os_client import OsClient, get_test_item_index_name
 from app.db.os_db_access import OsDbAccess
-from app.ml.training.train_defect_type_model import DefectTypeModelTraining
+from app.ml.training import train_defect_type_model
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -55,6 +55,7 @@ def _make_search_config():
 
 
 async def test_train_uses_db_access_issue_history_query() -> None:
+    train_defect_type_model.MIN_LABEL_POSITIVES=1
     search_cfg = _make_search_config()
     object_saver = mock.AsyncMock()
     object_saver.get_folder_objects.return_value = []
@@ -103,14 +104,14 @@ async def test_train_uses_db_access_issue_history_query() -> None:
         yield {"_index": "rp_123", "_id": "1001", "_source": {field: source[field] for field in query["_source"]}}
 
     with mock.patch("opensearchpy.helpers.async_scan", new=mock.Mock(side_effect=fake_scan)) as scan_mock:
-        training = DefectTypeModelTraining(
+        training = train_defect_type_model.DefectTypeModelTraining(
             APP_CONFIG,
             search_cfg,
             model_chooser=model_chooser,
             db_access=OsDbAccess(APP_CONFIG, search_cfg, os_client=os_client),
         )
         with mock.patch.object(
-            DefectTypeModelTraining,
+            train_defect_type_model.DefectTypeModelTraining,
             "_train_several_times",
             return_value=([0.1], [0.1], True, 0.0),
         ) as train_mock:

@@ -47,9 +47,7 @@ from app.utils.defaultdict import DefaultDict
 from app.utils.utils import is_supported_issue_type, normalize_base_issue_type, normalize_issue_type
 
 LOGGER = logging.getLogger("analyzerApp.trainingDefectTypeModel")
-MINIMAL_LABEL_PROPORTION = 0.25
 TEST_DATA_PROPORTION = 0.1
-MINIMAL_DATA_LENGTH_FOR_TRAIN = 50
 MIN_LABEL_POSITIVES = 20
 """Labels with fewer positive entries are not trained, their model parts are copied from the baseline model: an
 evaluation on project data showed that a label's own model is worse than the global one on average below it."""

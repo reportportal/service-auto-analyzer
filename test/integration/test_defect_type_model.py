@@ -8,7 +8,6 @@ from app.db.os_client import OsClient, get_test_item_index_name
 from app.db.os_db_access import OsDbAccess
 from app.ml.training.train_defect_type_model import DefectTypeModelTraining
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
-from unittest.mock import patch
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 MODEL_DIR = ROOT_DIR / "res" / "model"
@@ -54,7 +53,8 @@ def _make_search_config():
         }
     )
 
-@patch("app.ml.training.train_defect_type_model.MIN_LABEL_POSITIVES", new=1)
+
+@mock.patch("app.ml.training.train_defect_type_model.MIN_LABEL_POSITIVES", new=1)
 async def test_train_uses_db_access_issue_history_query() -> None:
     search_cfg = _make_search_config()
     object_saver = mock.AsyncMock()

@@ -55,7 +55,7 @@ def _make_search_config():
 
 
 async def test_train_uses_db_access_issue_history_query() -> None:
-    train_defect_type_model.MIN_LABEL_POSITIVES=1
+    train_defect_type_model.MIN_LABEL_POSITIVES = 1
     search_cfg = _make_search_config()
     object_saver = mock.AsyncMock()
     object_saver.get_folder_objects.return_value = []

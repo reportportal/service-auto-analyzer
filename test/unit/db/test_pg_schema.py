@@ -119,6 +119,19 @@ def test_log_content_search_fields_have_project_gin_indices(name: str):
     )
 
 
+def test_gin_indices_have_no_pending_list():
+    gin_indices = [
+        index
+        for table in Base.metadata.sorted_tables
+        for index in table.indexes
+        if index.dialect_options["postgresql"]["using"] == "gin"
+    ]
+
+    assert len(gin_indices) == len(LOG_SEARCH_FIELDS) + 2
+    for index in gin_indices:
+        assert "WITH (fastupdate = off)" in str(CreateIndex(index).compile(dialect=DIALECT))
+
+
 def test_log_content_has_fields_of_every_kind():
     assert set(CONTENT_FIELDS[ContentKind.LOG]) == set(LOG_SEARCH_FIELDS)
     assert set(CONTENT_FIELDS[ContentKind.MERGED_LOG]) == set(MERGED_LOG_CONTENT_FIELDS)

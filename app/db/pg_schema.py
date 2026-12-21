@@ -140,6 +140,20 @@ def get_tsv_column_name(field: str) -> str:
     return f"{field}{TSV_SUFFIX}"
 
 
+def _gin_index(name: str, *columns: str) -> Index:
+    """Declare a GIN index without the pending list (`fastupdate = off`).
+
+    With the pending list, new entries are kept unsorted until a vacuum merges them, and every search scans all of
+    them: with Test Items indexed all the time, searches would depend on when the last vacuum ran. Without it, every
+    insert updates the index, which makes indexing a few percent slower.
+
+    :param name: Index name
+    :param columns: Indexed columns
+    :return: The index
+    """
+    return Index(name, *columns, postgresql_using="gin", postgresql_with={"fastupdate": "off"})
+
+
 def _tsv_column(field: str) -> Mapped[Any]:
     # The configuration is resolved when the table is created, under the search path of its schema, and is stored as
     # an OID, so queries do not depend on the search path
@@ -195,7 +209,7 @@ class SignatureRow(Base):
 
     __table_args__ = (
         UniqueConstraint("project_id", "signature_hash", name="signature_hash_key"),
-        Index("signature_content_ids_idx", "project_id", "content_ids", postgresql_using="gin"),
+        _gin_index("signature_content_ids_idx", "project_id", "content_ids"),
     )
 
 
@@ -291,13 +305,7 @@ class LogContentRow(Base):
     __table_args__ = (
         UniqueConstraint("project_id", "content_hash", name="log_content_hash_key"),
         *(
-            Index(
-                f"log_content_{field}_tsv_idx",
-                "project_id",
-                "kind",
-                get_tsv_column_name(field),
-                postgresql_using="gin",
-            )
+            _gin_index(f"log_content_{field}_tsv_idx", "project_id", "kind", get_tsv_column_name(field))
             for field in LOG_SEARCH_FIELDS
         ),
     )
@@ -379,7 +387,7 @@ class MergedLogRow(Base):
 
     __table_args__ = (
         _test_item_foreign_key(),
-        Index("merged_log_log_ids_idx", "log_ids", postgresql_using="gin"),
+        _gin_index("merged_log_log_ids_idx", "log_ids"),
         Index("merged_log_content_id_idx", "project_id", "content_id"),
     )
 

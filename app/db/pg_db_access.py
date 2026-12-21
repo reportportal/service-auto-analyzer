@@ -57,7 +57,6 @@ from sqlalchemy import (
     cast,
     column,
     delete,
-    distinct,
     exists,
     func,
     insert,
@@ -192,6 +191,10 @@ SIGNATURE_BATCH_SIZE = 64
 
 MAX_UNION_PARTS = 200
 """Maximum number of request logs searched with one statement."""
+
+SIGNATURE_LOOKUP_CHUNK_SIZE = 500
+"""Number of matched contents looked up in the signature index at once. A GIN lookup of an array overlap gets
+superlinearly slower with the array length: 600 contents take ~2 ms, 6,000 ~170 ms, but 12 lookups of 500 ~25 ms."""
 
 FETCHED_ITEM = "item"
 FETCHED_CONTENT = "content"
@@ -1922,7 +1925,9 @@ class PgDbAccess(DbAccess):
         """Find log contents which match request logs and signatures with them, of all searches at once.
 
         One query per `MAX_UNION_PARTS` request logs reads the matched contents, the signatures with them and the
-        latest start time of the project's Test Items.
+        latest start time of the project's Test Items. Signatures are looked up by chunks of
+        `SIGNATURE_LOOKUP_CHUNK_SIZE` matched contents, a signature with contents of several chunks is read once per
+        chunk.
 
         :param connection: Connection
         :param project_id: The project identifier
@@ -1934,7 +1939,18 @@ class PgDbAccess(DbAccess):
         latest_start: Optional[datetime] = None
         for index, chunk in enumerate(_chunks(self._build_clause_queries(states), MAX_UNION_PARTS)):
             matched = union_all(*chunk).cte("matched")
-            matched_ids = select(func.array_agg(distinct(matched.c.content_id))).scalar_subquery()
+            distinct_ids = select(matched.c.content_id).distinct().subquery("distinct_ids")
+            numbered_ids = select(
+                distinct_ids.c.content_id,
+                (
+                    (func.row_number().over(order_by=distinct_ids.c.content_id) - 1) // SIGNATURE_LOOKUP_CHUNK_SIZE
+                ).label("chunk"),
+            ).subquery("numbered_ids")
+            id_chunks = (
+                select(func.array_agg(numbered_ids.c.content_id).label("content_ids"))
+                .group_by(numbered_ids.c.chunk)
+                .subquery("id_chunks")
+            )
             parts: list[AnySelect] = [
                 select(
                     literal(MATCHED_CONTENT, Text).label("kind"),
@@ -1959,8 +1975,14 @@ class PgDbAccess(DbAccess):
                     SIGNATURE_TABLE.c.test_case_hash,
                     func.tsvector_to_array(SIGNATURE_TABLE.c.test_item_name_tsv),
                     cast(null(), TIMESTAMP),
-                ).where(
-                    SIGNATURE_TABLE.c.project_id == project_id, SIGNATURE_TABLE.c.content_ids.overlap(matched_ids)
+                )
+                .select_from(id_chunks)
+                .join(
+                    SIGNATURE_TABLE,
+                    and_(
+                        SIGNATURE_TABLE.c.project_id == project_id,
+                        SIGNATURE_TABLE.c.content_ids.overlap(id_chunks.c.content_ids),
+                    ),
                 ),
             ]
             if index == 0 and any(state.search.origin is not None for state in states):

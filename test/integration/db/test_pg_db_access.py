@@ -1107,6 +1107,26 @@ async def test_search_reads_signatures_until_none_can_beat_found_items(
     assert expected[0] == "10_7"
 
 
+async def test_search_looks_up_signatures_by_chunks_of_contents(db: PgDbAccess, monkeypatch: pytest.MonkeyPatch):
+    # Every Test Item has two matching logs, so its signature has contents of different chunks
+    items = [
+        make_item(
+            f"item{i}",
+            [make_log(f"a{i}", f"{terms(9)} first{i}"), make_log(f"b{i}", f"{terms(9)} second{i}")],
+            start_time=f"2025-01-{i + 1:02d}",
+        )
+        for i in range(12)
+    ]
+    await db.index_test_items(PROJECT_ID, items)
+    item = request_item(make_log("r", terms(10)), start_time="2025-01-20 00:00:00")
+    expected = await analysis_ids(db, make_launch(), item)
+
+    monkeypatch.setattr("app.db.pg_db_access.SIGNATURE_LOOKUP_CHUNK_SIZE", 1)
+
+    assert await analysis_ids(db, make_launch(), item) == expected
+    assert sorted(expected) == sorted(f"item{i}" for i in range(12))
+
+
 async def test_search_finds_test_items_without_start_time_or_auto_analysis_flag(db: PgDbAccess):
     dated = [
         same_test(make_item(f"dated{i:02d}", [make_log(f"d{i}", terms(5))], start_time=f"2025-01-{i + 1:02d}"))

@@ -336,10 +336,12 @@ def build_app_config() -> ApplicationConfig:
     )
 
 
-DEFAULT_BOOST_MA = {DbType.OPENSEARCH: "10.0", DbType.POSTGRESQL: "4.0"}
+DEFAULT_BOOST_MA = {DbType.OPENSEARCH: "10.0", DbType.POSTGRESQL: "0.5"}
 """Default boost of manually analyzed Test Items per database. It must stay below the same test case boost, or other
-tests analyzed manually, found by generic errors, win over the same test. OpenSearch BM25 scales the boost down when
-most Test Items are analyzed manually, PostgreSQL adds it as it is."""
+tests analyzed manually, found by generic errors, win over the same test. OpenSearch BM25 scales the boost by its
+rarity and weighs log text by term rarity too, so the text still decides. PostgreSQL adds the boost as it is to a log
+text score which differs by at most 0.8 between matching logs (the message boost 4 times the share of query terms,
+80% of them required), so its boost stays below that and only breaks ties between equal texts."""
 
 
 def build_search_config() -> SearchConfig:

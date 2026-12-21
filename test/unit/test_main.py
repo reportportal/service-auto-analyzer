@@ -508,7 +508,7 @@ def test_db_variables(db_environment: pytest.MonkeyPatch):
     assert app_config.dbSchema == "aa"
 
 
-@pytest.mark.parametrize("db_type, boost", [(None, 10.0), ("opensearch", 10.0), ("postgresql", 4.0)])
+@pytest.mark.parametrize("db_type, boost", [(None, 10.0), ("opensearch", 10.0), ("postgresql", 0.5)])
 def test_manual_analysis_boost_default_depends_on_db_type(
     db_environment: pytest.MonkeyPatch, db_type: str | None, boost: float
 ):

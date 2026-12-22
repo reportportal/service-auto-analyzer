@@ -65,11 +65,75 @@ def test_calculate_line_number_default_min_line_length():
     assert text_processing.calculate_line_number("\n1\n2\n3", text_processing.LINE_LENGTH) == 1
 
 
-def test_remove_starting_datetime():
+def test_replace_datetimes_in_log_lines():
     log = read_file_lines("test_res/test_logs", "log_line_timestamps.txt")
-    expected_log = read_file_lines("test_res/test_logs", "log_line_no_timestamp.txt")
+    expected_log = read_file_lines("test_res/test_logs", "log_line_datetimes_replaced.txt")
     for i, line in enumerate(log):
-        assert text_processing.remove_starting_datetime(line) == expected_log[i]
+        assert text_processing.replace_datetimes(line) == expected_log[i]
+
+
+@pytest.mark.parametrize(
+    "text, expected_text",
+    [
+        ("job_start_time: 2026-11-10 02:56:25.151538+00:00", "job_start_time: SPECIALDATETIME"),
+        ("job_start_date: 2026-11-10", "job_start_date: SPECIALDATETIME"),
+        ("started at 2026-11-10T02:56:25Z, done", "started at SPECIALDATETIME, done"),
+        ("started at 2026-11-10T02:56:25.123+0300 done", "started at SPECIALDATETIME done"),
+        ("on 2026-11-10 02:56 UTC", "on SPECIALDATETIME"),
+        (
+            "dates 10/11/2026 and 2026/11/10 and 10.11.2026",
+            "dates SPECIALDATETIME and SPECIALDATETIME and SPECIALDATETIME",
+        ),
+        ("error [2026-11-10 02:56:25] failed", "error [SPECIALDATETIME] failed"),
+        ("took 00:00:05.123", "took SPECIALDATETIME"),
+        ("Error: first\n2026-11-10 02:56:25 second", "Error: first\nSPECIALDATETIME second"),
+        ("2026-11-10 02:56:25 - Error at 2026-11-10 02:56:26", "SPECIALDATETIME - Error at SPECIALDATETIME"),
+        ("24-03-02 03:46:05,366 started", "SPECIALDATETIME started"),
+    ],
+)
+def test_replace_datetimes(text, expected_text):
+    assert text_processing.replace_datetimes(text) == expected_text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Timeout 12:30",
+        "version 1.2.3",
+        "connect to localhost:8080",
+        "ratio 1:2:3",
+        "build 20261110",
+        "id 2026-11-10-abc",
+        "path /logs/2026-11-10/run.log",
+        "file report_2026-11-10.txt",
+        "versions 1.2.3 and 24-03-02",
+    ],
+)
+def test_replace_datetimes_keeps_other_numbers(text):
+    assert text_processing.replace_datetimes(text) == text
+
+
+@pytest.mark.parametrize(
+    "text, expected_text",
+    [
+        ("SPECIALDATETIME ERROR 1 --- [main] failed", "SPECIALDATETIME failed"),
+        ("[SPECIALDATETIME] - INFO started", "SPECIALDATETIME started"),
+        ("[SPECIALDATETIME] started", "[SPECIALDATETIME] started"),
+        ("ERROR [main] failed at SPECIALDATETIME", "failed at SPECIALDATETIME"),
+    ],
+)
+def test_remove_starting_prefix_after_datetime(text, expected_text):
+    result = text_processing.remove_starting_log_level(text)
+    result = text_processing.remove_starting_thread_id(result)
+    result = text_processing.remove_starting_thread_name(result)
+    assert result == expected_text
+
+
+def test_replace_tokens_with_readable_text_datetime():
+    assert (
+        text_processing.replace_tokens_with_readable_text("failed at SPECIALDATETIME after SPECIALNUMBER s")
+        == "failed at [EXCLUDED DATETIME] after [EXCLUDED NUMBER] s"
+    )
 
 
 def test_remove_starting_log_level():

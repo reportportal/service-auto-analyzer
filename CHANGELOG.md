@@ -26,6 +26,7 @@
 - `s3` datastore type uses `aiobotocore` client instead of `boto3`, by @HardNorth
 - Auto-analysis predicts a batch of request Test Items while the next batch is searched, which makes analysis ~10–20% faster, by @HardNorth
 - `ES_TURN_OFF_SSL_VERIFICATION` config parameter turns off SSL certificates verification of the `aiohttp` based OpenSearch client, instead of switching the connection class, by @HardNorth
+- Dates and times anywhere in a log, the starting one too, are replaced with a tag, as numbers are, instead of removing only the one which starts the log: logs which differ only in them are the same for search and clustering, cluster messages show them as `[EXCLUDED DATETIME]`, by @HardNorth
 ### Deprecated
 - `minio` datastore type, use `s3` instead: `minio` is the `s3` type with the defaults of the MinIO container, by @HardNorth
 - `FILESYSTEM_DEFAULT_PATH` config parameter, use `DATASTORE_PATH` instead: it's used only if `DATASTORE_PATH` is not set. A deployment which sets a shared `DATASTORE_PATH` together with `FILESYSTEM_DEFAULT_PATH` for the analyzer must set the analyzer's `DATASTORE_PATH` to the old `FILESYSTEM_DEFAULT_PATH` value, otherwise the analyzer doesn't see the data it saved before, by @HardNorth

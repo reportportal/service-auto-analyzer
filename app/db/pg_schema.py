@@ -75,9 +75,7 @@ MAX_TSV_TEXT_LENGTH = 100_000
 TSV_SUFFIX = "_tsv"
 
 LOG_SEARCH_FIELDS = (
-    "message",
     "message_extended",
-    "detected_message_extended",
     "detected_message_without_params_extended",
     "potential_status_codes",
     "found_exceptions",
@@ -140,6 +138,20 @@ def get_tsv_column_name(field: str) -> str:
     return f"{field}{TSV_SUFFIX}"
 
 
+def _gin_index(name: str, *columns: str) -> Index:
+    """Declare a GIN index without the pending list (`fastupdate = off`).
+
+    With the pending list, new entries are kept unsorted until a vacuum merges them, and every search scans all of
+    them: with Test Items indexed all the time, searches would depend on when the last vacuum ran. Without it, every
+    insert updates the index, which makes indexing a few percent slower.
+
+    :param name: Index name
+    :param columns: Indexed columns
+    :return: The index
+    """
+    return Index(name, *columns, postgresql_using="gin", postgresql_with={"fastupdate": "off"})
+
+
 def _tsv_column(field: str) -> Mapped[Any]:
     # The configuration is resolved when the table is created, under the search path of its schema, and is stored as
     # an OID, so queries do not depend on the search path
@@ -195,7 +207,7 @@ class SignatureRow(Base):
 
     __table_args__ = (
         UniqueConstraint("project_id", "signature_hash", name="signature_hash_key"),
-        Index("signature_content_ids_idx", "project_id", "content_ids", postgresql_using="gin"),
+        _gin_index("signature_content_ids_idx", "project_id", "content_ids"),
     )
 
 
@@ -272,17 +284,13 @@ class LogContentRow(Base):
     content_id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     kind: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     content_hash: Mapped[str] = mapped_column(Text, nullable=False)
-    message: Mapped[Optional[str]] = mapped_column(Text)
     message_extended: Mapped[Optional[str]] = mapped_column(Text)
-    detected_message_extended: Mapped[Optional[str]] = mapped_column(Text)
     detected_message_without_params_extended: Mapped[Optional[str]] = mapped_column(Text)
     potential_status_codes: Mapped[Optional[str]] = mapped_column(Text)
     found_exceptions: Mapped[Optional[str]] = mapped_column(Text)
     whole_message: Mapped[Optional[str]] = mapped_column(Text)
 
-    message_tsv: Mapped[Any] = _tsv_column("message")
     message_extended_tsv: Mapped[Any] = _tsv_column("message_extended")
-    detected_message_extended_tsv: Mapped[Any] = _tsv_column("detected_message_extended")
     detected_message_without_params_extended_tsv: Mapped[Any] = _tsv_column("detected_message_without_params_extended")
     potential_status_codes_tsv: Mapped[Any] = _tsv_column("potential_status_codes")
     found_exceptions_tsv: Mapped[Any] = _tsv_column("found_exceptions")
@@ -291,13 +299,7 @@ class LogContentRow(Base):
     __table_args__ = (
         UniqueConstraint("project_id", "content_hash", name="log_content_hash_key"),
         *(
-            Index(
-                f"log_content_{field}_tsv_idx",
-                "project_id",
-                "kind",
-                get_tsv_column_name(field),
-                postgresql_using="gin",
-            )
+            _gin_index(f"log_content_{field}_tsv_idx", "project_id", "kind", get_tsv_column_name(field))
             for field in LOG_SEARCH_FIELDS
         ),
     )
@@ -341,6 +343,8 @@ class LogRow(Base):
     cluster_message: Mapped[str] = mapped_column(Text, nullable=False, default="")
     cluster_with_numbers: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     original_message: Mapped[Optional[str]] = mapped_column(Text)
+    message: Mapped[Optional[str]] = mapped_column(Text)
+    detected_message_extended: Mapped[Optional[str]] = mapped_column(Text)
     message_without_params_extended: Mapped[Optional[str]] = mapped_column(Text)
     message_without_params_and_brackets: Mapped[Optional[str]] = mapped_column(Text)
     detected_message: Mapped[Optional[str]] = mapped_column(Text)
@@ -379,7 +383,7 @@ class MergedLogRow(Base):
 
     __table_args__ = (
         _test_item_foreign_key(),
-        Index("merged_log_log_ids_idx", "log_ids", postgresql_using="gin"),
+        _gin_index("merged_log_log_ids_idx", "log_ids"),
         Index("merged_log_content_id_idx", "project_id", "content_id"),
     )
 

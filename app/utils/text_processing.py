@@ -60,61 +60,95 @@ def remove_patterns(text: str, patterns: Iterable[re.Pattern]) -> str:
     return replace_patterns(text, [(p, "") for p in patterns])
 
 
-EU_DATE: str = r"\d+-\d+-\d+"
-EU_TIME: str = r"\d+:\d+:\d+(?:[.,]\d+)?"
-US_DATE: str = r"\d+/\d+/\d+"
-US_TIME: str = EU_TIME
-
-EU_DATETIME: str = rf"{EU_DATE}\s+{EU_TIME}"
-US_DATETIME: str = rf"{US_DATE}\s+{US_TIME}"
-
 DELIM: str = r"(?:\s*-\s*)|(?:\s*\|\s*)"
 
-DATETIME_PATTERNS: Iterable[re.Pattern] = [
-    re.compile(rf"^{EU_DATETIME}(?:{DELIM})?\s*"),
-    re.compile(rf"^{US_DATETIME}(?:{DELIM})?\s*"),
-    re.compile(rf"^{EU_TIME}(?:{DELIM})?\s*"),
-    re.compile(rf"^\[{EU_TIME}](?:{DELIM})?\s*"),
-    re.compile(rf"^\[{EU_DATETIME}](?:{DELIM})?\s*"),
-]
+DATETIME_TAG = "SPECIALDATETIME"
+TIME_ZONE: str = r"(?:\s?(?:Z|UTC|GMT|[+-]\d{2}:?\d{2}))?"
+FULL_TIME: str = rf"\d{{1,2}}:\d{{2}}:\d{{2}}(?:[.,]\d+)?{TIME_ZONE}"
+SHORT_TIME: str = rf"\d{{1,2}}:\d{{2}}(?::\d{{2}}(?:[.,]\d+)?)?{TIME_ZONE}"
+DATE_SEPARATOR: str = r"[-/.]"
+FULL_YEAR_DATE: str = (
+    rf"(?:\d{{4}}{DATE_SEPARATOR}\d{{1,2}}{DATE_SEPARATOR}\d{{1,2}}"
+    rf"|\d{{1,2}}{DATE_SEPARATOR}\d{{1,2}}{DATE_SEPARATOR}\d{{4}})"
+)
+SHORT_YEAR_DATE: str = rf"\d{{1,2}}{DATE_SEPARATOR}\d{{1,2}}{DATE_SEPARATOR}\d{{1,2}}"
+DATE_TIME_SEPARATOR: str = r"(?:T|[ \t]+)"
+# A date with a 4-digit year and an optional time, a date with a 2-digit year and a time with seconds, or a time with
+# seconds: a date without a 4-digit year can be a version, a time without seconds can be a ratio or a score
+DATETIME_PATTERN = re.compile(
+    rf"(?<![\w.:/-])(?:{FULL_YEAR_DATE}(?:{DATE_TIME_SEPARATOR}{SHORT_TIME})?"
+    rf"|(?:{SHORT_YEAR_DATE}{DATE_TIME_SEPARATOR})?{FULL_TIME})(?![\w:/-])"
+)
+# The tag of a date and time which starts a log line, with its brackets and delimiter: a log line prefix goes after it
+STARTING_DATETIME: str = rf"(?P<datetime>\[?{DATETIME_TAG}]?(?:{DELIM})?\s*)?"
 
 
-def remove_starting_datetime(text: str) -> str:
-    """Removes datetime at the beginning of the text."""
-    return remove_patterns(text, DATETIME_PATTERNS)
+def replace_datetimes(text: str) -> str:
+    """Replace all dates and times in the text with `DATETIME_TAG`.
+
+    Dates and times differ from run to run, so they are replaced with the tag as numbers are, and the texts of the
+    same failure stay the same.
+
+    :param text: The text
+    :return: The text with the tag instead of dates and times
+    """
+    return DATETIME_PATTERN.sub(DATETIME_TAG, text)
+
+
+def starting_pattern(prefix: str) -> re.Pattern:
+    """Compile a pattern of a log line prefix, which may go after the starting date and time tag.
+
+    :param prefix: The pattern of the prefix
+    :return: The compiled pattern
+    """
+    return re.compile(rf"^{STARTING_DATETIME}{prefix}")
+
+
+def remove_starting_patterns(text: str, patterns: Iterable[re.Pattern]) -> str:
+    """Remove log line prefixes from the beginning of the text, the starting date and time tag stays.
+
+    :param text: The text with dates and times replaced, see `replace_datetimes`
+    :param patterns: The patterns compiled with `starting_pattern`
+    :return: The text without the prefixes
+    """
+    result = text
+    for p in patterns:
+        result = p.sub(lambda match: f"{DATETIME_TAG} " if match.group("datetime") else "", result)
+    return result
 
 
 LOG_LEVEL: str = r"(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\s?"
 LOG_LEVEL_PATTERNS: Iterable[re.Pattern] = [
-    re.compile(rf"^{LOG_LEVEL}(?:{DELIM})?\s+"),
-    re.compile(rf"^\[{LOG_LEVEL}](?:{DELIM})?\s+"),
-    re.compile(rf"^\({LOG_LEVEL}\)(?:{DELIM})?\s+"),
+    starting_pattern(rf"{LOG_LEVEL}(?:{DELIM})?\s+"),
+    starting_pattern(rf"\[{LOG_LEVEL}](?:{DELIM})?\s+"),
+    starting_pattern(rf"\({LOG_LEVEL}\)(?:{DELIM})?\s+"),
 ]
 
 
 def remove_starting_log_level(text: str) -> str:
     """Removes log level at the beginning of the text."""
-    return remove_patterns(text, LOG_LEVEL_PATTERNS)
+    return remove_starting_patterns(text, LOG_LEVEL_PATTERNS)
 
 
 THREAD_ID_PATTERN: str = r"\d+\s+-+\s*"
 THREAD_ID_PATTERNS: Iterable[re.Pattern] = [
-    re.compile(rf"^{THREAD_ID_PATTERN}(?:{DELIM})?\s+"),
+    starting_pattern(rf"{THREAD_ID_PATTERN}(?:{DELIM})?\s+"),
 ]
 
 
 def remove_starting_thread_id(text: str) -> str:
     """Removes thread id at the beginning of the text."""
-    return remove_patterns(text, THREAD_ID_PATTERNS)
+    return remove_starting_patterns(text, THREAD_ID_PATTERNS)
 
 
-THREAD_NAME_PATTERN: str = r"\[[^\]]*]"
-THREAD_NAME_PATTERNS: Iterable[re.Pattern] = [re.compile(rf"^{THREAD_NAME_PATTERN}(?:{DELIM})?\s+")]
+# A thread name in brackets, which is not the bracketed date and time tag
+THREAD_NAME_PATTERN: str = rf"\[(?!{DATETIME_TAG}])[^\]]*]"
+THREAD_NAME_PATTERNS: Iterable[re.Pattern] = [starting_pattern(rf"{THREAD_NAME_PATTERN}(?:{DELIM})?\s+")]
 
 
 def remove_starting_thread_name(text: str) -> str:
     """Removes thread name at the beginning of the text."""
-    return remove_patterns(text, THREAD_NAME_PATTERNS)
+    return remove_starting_patterns(text, THREAD_NAME_PATTERNS)
 
 
 def filter_empty_lines(log_lines: list[str]) -> list[str]:
@@ -372,7 +406,7 @@ def prepare_message_for_clustering(
     if not message:
         return None
     potential_status_codes = get_unique_potential_status_codes(message)
-    message = remove_starting_datetime(message)
+    message = replace_datetimes(message)
     if clean_numbers:
         status_codes_replaced = {}
         for idx, code in enumerate(potential_status_codes):
@@ -841,6 +875,7 @@ READABLE_NUMBER = "[EXCLUDED NUMBER]"
 READABLE_UUID = "[EXCLUDED UUID]"
 READABLE_HEX = "[EXCLUDED HEX]"
 READABLE_TOKEN = "[EXCLUDED TOKEN]"
+READABLE_DATETIME = "[EXCLUDED DATETIME]"
 
 
 def replace_tokens_with_readable_text(text: str) -> str:
@@ -848,6 +883,7 @@ def replace_tokens_with_readable_text(text: str) -> str:
     updated_text = updated_text.replace(UUID_TAG, READABLE_UUID)
     updated_text = updated_text.replace(HEX_TAG, READABLE_HEX)
     updated_text = updated_text.replace(TOKEN_TAG, READABLE_TOKEN)
+    updated_text = updated_text.replace(DATETIME_TAG, READABLE_DATETIME)
     return updated_text
 
 

@@ -201,6 +201,11 @@ def terms(count: int) -> str:
 # Schema
 
 
+async def test_sessions_have_no_jit(engine: AsyncEngine):
+    async with engine.connect() as connection:
+        assert (await connection.execute(text("SHOW jit"))).scalar_one() == "off"
+
+
 async def test_schema_creation_is_idempotent(app_config: ApplicationConfig, engine: AsyncEngine):
     await pg_client.create_schema(engine, app_config.dbSchema)
 
@@ -768,6 +773,29 @@ def _cluster_ids(hits_groups: list[list]) -> list[list[tuple[str, list[str]]]]:
     ]
 
 
+async def test_cluster_queries_are_planned_with_their_values(db: PgDbAccess):
+    await db.index_test_items(
+        PROJECT_ID, [make_item("1", [make_log("11", terms(10), cluster_message="c", cluster_with_numbers=True)])]
+    )
+    plan_cache_modes = []
+    original_run = db._run_cluster_query
+
+    async def run_cluster_query(connection, query, merged):
+        plan_cache_modes.append((await connection.execute(text("SHOW plan_cache_mode"))).scalar_one())
+        return await original_run(connection, query, merged)
+
+    launch_info = LaunchInfoForClustering(launch=make_launch(), project=PROJECT_ID, numberOfLogLines=-1)
+    log = ClusterLog.create("request", terms(10), make_log("r", terms(10)))
+    with mock.patch.object(db, "_run_cluster_query", run_cluster_query):
+        hits = await collect(db.find_cluster_candidates(launch_info, [(log, 0.95)]))
+
+    assert [[hit.source.test_item_id for hit in batch] for batch in hits] == [["1"]]
+
+    assert plan_cache_modes == ["force_custom_plan"]
+    async with db._connect() as connection:
+        assert (await connection.execute(text("SHOW plan_cache_mode"))).scalar_one() == "auto"
+
+
 async def test_find_cluster_candidates(db: PgDbAccess):
     await db.index_test_items(
         PROJECT_ID,
@@ -838,6 +866,28 @@ def same_test(item: TestItemIndexData, name: str = "same test") -> TestItemIndex
     return item
 
 
+async def test_logs_differing_by_not_searched_fields_share_a_content(
+    db: PgDbAccess, engine: AsyncEngine, app_config: ApplicationConfig
+):
+    def log_with_numbers(log_id: str, number: int) -> LogData:
+        return make_log(log_id, "alpha bravo").model_copy(
+            update={"message": f"alpha bravo {number}", "detected_message_extended": f"alpha bravo {number}"}
+        )
+
+    await db.index_test_items(
+        PROJECT_ID, [make_item("1", [log_with_numbers("11", 1)]), make_item("2", [log_with_numbers("21", 2)])]
+    )
+
+    assert await count_rows(engine, app_config, "log_content") == 1
+    stored = {item.test_item_id: item async for item in db._iter_items(PROJECT_ID, text("true"), ALL_FIELDS)}
+    assert [(log.message, log.detected_message_extended) for log in stored["1"].logs] == [
+        ("alpha bravo 1", "alpha bravo 1")
+    ]
+    assert [(log.message, log.detected_message_extended) for log in stored["2"].logs] == [
+        ("alpha bravo 2", "alpha bravo 2")
+    ]
+
+
 async def test_index_stores_contents_once(db: PgDbAccess, engine: AsyncEngine, app_config: ApplicationConfig):
     await db.index_test_items(
         PROJECT_ID,
@@ -852,7 +902,12 @@ async def test_index_stores_contents_once(db: PgDbAccess, engine: AsyncEngine, a
     assert await count_rows(engine, app_config, "log") == 5
     assert await count_rows(engine, app_config, "log_content") == 2
     assert await count_rows(engine, app_config, "signature") == 3
-    assert await term_counts(engine, app_config, "log.message") == {"": 2, "alpha": 1, "bravo": 1, "charlie": 1}
+    assert await term_counts(engine, app_config, "log.message_extended") == {
+        "": 2,
+        "alpha": 1,
+        "bravo": 1,
+        "charlie": 1,
+    }
     # "same" is a stopword
     assert await term_counts(engine, app_config, "test_item.test_item_name") == {"": 3, "test": 3, "1": 1, "2": 1}
     stored = await collect(db.iter_items_by_issue_types(PROJECT_ID, ["pb"]))
@@ -879,7 +934,7 @@ async def test_deletes_remove_contents_and_signatures_nothing_refers_to(
 
     assert await db.delete_by_launch_ids(PROJECT_ID, ["7"]) == 1
     assert await count_rows(engine, app_config, "log_content") == 1
-    assert await term_counts(engine, app_config, "log.message") == {"": 1, "alpha": 1, "bravo": 1}
+    assert await term_counts(engine, app_config, "log.message_extended") == {"": 1, "alpha": 1, "bravo": 1}
 
     assert await db.delete_test_items(PROJECT_ID, ["2"]) == 1
     assert await count_rows(engine, app_config, "signature") == 2
@@ -899,7 +954,7 @@ async def test_replaced_test_items_release_old_contents(
 
     assert await count_rows(engine, app_config, "log_content") == 1
     assert await count_rows(engine, app_config, "signature") == 1
-    assert await term_counts(engine, app_config, "log.message") == {"": 1, "charlie": 1}
+    assert await term_counts(engine, app_config, "log.message_extended") == {"": 1, "charlie": 1}
 
 
 async def test_delete_index_removes_contents_of_the_project_only(
@@ -912,7 +967,7 @@ async def test_delete_index_removes_contents_of_the_project_only(
 
     assert await count_rows(engine, app_config, "log_content") == 1
     assert await count_rows(engine, app_config, "signature") == 1
-    assert await term_counts(engine, app_config, "log.message") == {"": 1, "alpha": 1, "bravo": 1}
+    assert await term_counts(engine, app_config, "log.message_extended") == {"": 1, "alpha": 1, "bravo": 1}
 
 
 async def test_deleted_logs_change_the_signature(db: PgDbAccess, engine: AsyncEngine, app_config: ApplicationConfig):
@@ -956,7 +1011,7 @@ async def test_deleting_the_last_logs_releases_merged_log_contents(
     assert await count_rows(engine, app_config, "test_item") == 1
     assert await count_rows(engine, app_config, "merged_log") == 1
     assert await count_rows(engine, app_config, "log_content") == 2
-    assert await term_counts(engine, app_config, "log.message") == {"": 1, "echo": 1}
+    assert await term_counts(engine, app_config, "log.message_extended") == {"": 1, "echo": 1}
     assert await term_counts(engine, app_config, "merged_log.whole_message") == {"": 1, "foxtrot": 1}
 
 
@@ -1105,6 +1160,26 @@ async def test_search_reads_signatures_until_none_can_beat_found_items(
     # 8 of 10 terms are required: Test Items with 6 and 7 terms do not match
     assert sorted(expected) == sorted(f"{matched}_{i}" for matched in (8, 9, 10) for i in range(8))
     assert expected[0] == "10_7"
+
+
+async def test_search_looks_up_signatures_by_chunks_of_contents(db: PgDbAccess, monkeypatch: pytest.MonkeyPatch):
+    # Every Test Item has two matching logs, so its signature has contents of different chunks
+    items = [
+        make_item(
+            f"item{i}",
+            [make_log(f"a{i}", f"{terms(9)} first{i}"), make_log(f"b{i}", f"{terms(9)} second{i}")],
+            start_time=f"2025-01-{i + 1:02d}",
+        )
+        for i in range(12)
+    ]
+    await db.index_test_items(PROJECT_ID, items)
+    item = request_item(make_log("r", terms(10)), start_time="2025-01-20 00:00:00")
+    expected = await analysis_ids(db, make_launch(), item)
+
+    monkeypatch.setattr("app.db.pg_db_access.SIGNATURE_LOOKUP_CHUNK_SIZE", 1)
+
+    assert await analysis_ids(db, make_launch(), item) == expected
+    assert sorted(expected) == sorted(f"item{i}" for i in range(12))
 
 
 async def test_search_finds_test_items_without_start_time_or_auto_analysis_flag(db: PgDbAccess):

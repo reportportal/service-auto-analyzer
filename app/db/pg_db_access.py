@@ -57,7 +57,6 @@ from sqlalchemy import (
     cast,
     column,
     delete,
-    distinct,
     exists,
     func,
     insert,
@@ -67,6 +66,7 @@ from sqlalchemy import (
     null,
     or_,
     select,
+    text,
     true,
     type_coerce,
     union,
@@ -162,10 +162,8 @@ from app.db.query_builder import (
     LOGS_PATH,
     MERGED_LOGS_PATH,
     TEST_ITEM_SOURCE_FIELDS,
-    AutoAnalysisQueryBuilder,
     ErrorHashQueryBuilder,
     ItemQueryBuilder,
-    SuggestQueryBuilder,
     add_constraints_for_launches_into_query,
     add_constraints_for_launches_into_query_suggest,
     add_training_launch_boosts,
@@ -192,6 +190,10 @@ SIGNATURE_BATCH_SIZE = 64
 
 MAX_UNION_PARTS = 200
 """Maximum number of request logs searched with one statement."""
+
+SIGNATURE_LOOKUP_CHUNK_SIZE = 500
+"""Number of matched contents looked up in the signature index at once. A GIN lookup of an array overlap gets
+superlinearly slower with the array length: 600 contents take ~2 ms, 6,000 ~170 ms, but 12 lookups of 500 ~25 ms."""
 
 FETCHED_ITEM = "item"
 FETCHED_CONTENT = "content"
@@ -698,8 +700,8 @@ class PgDbAccess(DbAccess):
     search_cfg: SearchConfig
     text_search_config: str
     launch_boost: float
-    analysis_query_builder: AutoAnalysisQueryBuilder
-    suggest_query_builder: SuggestQueryBuilder
+    analysis_query_builder: ItemQueryBuilder
+    suggest_query_builder: ItemQueryBuilder
     error_hash_query_builder: ErrorHashQueryBuilder
     _engine: Optional[AsyncEngine]
 
@@ -722,8 +724,8 @@ class PgDbAccess(DbAccess):
         self.search_cfg = search_cfg or SearchConfig()
         self.text_search_config = pg_client.get_text_search_config(app_config)
         self.launch_boost = abs(self.search_cfg.BoostLaunch)
-        self.analysis_query_builder = AutoAnalysisQueryBuilder(self.search_cfg)
-        self.suggest_query_builder = SuggestQueryBuilder(self.search_cfg)
+        self.analysis_query_builder = ItemQueryBuilder(self.search_cfg, filter_by_status_codes=True)
+        self.suggest_query_builder = ItemQueryBuilder(self.search_cfg)
         self.error_hash_query_builder = ErrorHashQueryBuilder(self.search_cfg)
         self._engine = engine
 
@@ -1922,7 +1924,9 @@ class PgDbAccess(DbAccess):
         """Find log contents which match request logs and signatures with them, of all searches at once.
 
         One query per `MAX_UNION_PARTS` request logs reads the matched contents, the signatures with them and the
-        latest start time of the project's Test Items.
+        latest start time of the project's Test Items. Signatures are looked up by chunks of
+        `SIGNATURE_LOOKUP_CHUNK_SIZE` matched contents, a signature with contents of several chunks is read once per
+        chunk.
 
         :param connection: Connection
         :param project_id: The project identifier
@@ -1934,7 +1938,18 @@ class PgDbAccess(DbAccess):
         latest_start: Optional[datetime] = None
         for index, chunk in enumerate(_chunks(self._build_clause_queries(states), MAX_UNION_PARTS)):
             matched = union_all(*chunk).cte("matched")
-            matched_ids = select(func.array_agg(distinct(matched.c.content_id))).scalar_subquery()
+            distinct_ids = select(matched.c.content_id).distinct().subquery("distinct_ids")
+            numbered_ids = select(
+                distinct_ids.c.content_id,
+                (
+                    (func.row_number().over(order_by=distinct_ids.c.content_id) - 1) // SIGNATURE_LOOKUP_CHUNK_SIZE
+                ).label("chunk"),
+            ).subquery("numbered_ids")
+            id_chunks = (
+                select(func.array_agg(numbered_ids.c.content_id).label("content_ids"))
+                .group_by(numbered_ids.c.chunk)
+                .subquery("id_chunks")
+            )
             parts: list[AnySelect] = [
                 select(
                     literal(MATCHED_CONTENT, Text).label("kind"),
@@ -1959,8 +1974,14 @@ class PgDbAccess(DbAccess):
                     SIGNATURE_TABLE.c.test_case_hash,
                     func.tsvector_to_array(SIGNATURE_TABLE.c.test_item_name_tsv),
                     cast(null(), TIMESTAMP),
-                ).where(
-                    SIGNATURE_TABLE.c.project_id == project_id, SIGNATURE_TABLE.c.content_ids.overlap(matched_ids)
+                )
+                .select_from(id_chunks)
+                .join(
+                    SIGNATURE_TABLE,
+                    and_(
+                        SIGNATURE_TABLE.c.project_id == project_id,
+                        SIGNATURE_TABLE.c.content_ids.overlap(id_chunks.c.content_ids),
+                    ),
                 ),
             ]
             if index == 0 and any(state.search.origin is not None for state in states):
@@ -2019,6 +2040,9 @@ class PgDbAccess(DbAccess):
     def _score_signatures(self, states: Sequence[SearchState], signatures: dict[int, SignatureMatch]) -> None:
         """Score signatures with matched contents: the best content per request log, the test name and case hash.
 
+        Many signatures share a content set or a test name, so the text score is computed once per search and content
+        set, and the name score once per search and name.
+
         :param states: Searches with matched contents, signatures which match enough request logs are put into them
         :param signatures: Signatures with any matched content
         """
@@ -2027,49 +2051,62 @@ class PgDbAccess(DbAccess):
         named = [len(set(signature.name_lexemes)) for signature in signatures.values() if signature.name_lexemes]
         average_name_length = sum(named) / len(named) if named else 0.0
         scored: dict[int, dict[int, ScoredSignature]] = {state.position: {} for state in states}
+        searches_by_contents: dict[tuple[int, ...], list[SearchState]] = {}
+        text_scores: dict[tuple[int, tuple[int, ...]], Optional[float]] = {}
+        name_scores: dict[tuple[int, tuple[str, ...]], float] = {}
         for signature in signatures.values():
-            signature_users = {
-                id(user): user
-                for content_id in signature.content_ids
-                for user in searches_by_content.get(content_id, ())
-            }
-            for state in signature_users.values():
-                score = self._score_signature(state, signature, average_name_length, test_case_boost)
-                if score is not None:
-                    scored[state.position][signature.signature_id] = ScoredSignature(signature.signature_id, score)
+            content_ids = signature.content_ids
+            signature_searches = searches_by_contents.get(content_ids)
+            if signature_searches is None:
+                signature_searches = list(
+                    {
+                        id(state): state
+                        for content_id in content_ids
+                        for state in searches_by_content.get(content_id, ())
+                    }.values()
+                )
+                searches_by_contents[content_ids] = signature_searches
+            for state in signature_searches:
+                text_key = (state.position, content_ids)
+                if text_key not in text_scores:
+                    text_scores[text_key] = self._score_contents(state, content_ids)
+                text_score = text_scores[text_key]
+                if text_score is None:
+                    continue
+                name_key = (state.position, signature.name_lexemes)
+                name_score = name_scores.get(name_key)
+                if name_score is None:
+                    name_score = self._score_name(state.search.name_query, signature.name_lexemes, average_name_length)
+                    name_scores[name_key] = name_score
+                score = text_score + name_score
+                test_case_hash = state.search.request_item.test_case_hash
+                if test_case_hash and signature.test_case_hash == test_case_hash:
+                    score += test_case_boost
+                scored[state.position][signature.signature_id] = ScoredSignature(signature.signature_id, score)
         for state in states:
             state.signatures = sorted(scored[state.position].values(), key=lambda item: -item.score)
 
-    @classmethod
-    def _score_signature(
-        cls, state: SearchState, signature: SignatureMatch, average_name_length: float, test_case_boost: float
-    ) -> Optional[float]:
-        """Score a signature for a search: the best content per request log, the test name and case hash.
+    @staticmethod
+    def _score_contents(state: SearchState, content_ids: Sequence[int]) -> Optional[float]:
+        """Score a content set for a search: the sum of the best content score per request log.
 
         :param state: The search with matched contents
-        :param signature: The signature
-        :param average_name_length: Average number of lexemes of the names of the candidates
-        :param test_case_boost: Boost of the same test case hash
-        :return: The score, or None if the signature matches fewer request logs than the search requires
+        :param content_ids: The content set of a signature
+        :return: The score, or None if the content set matches fewer request logs than the search requires
         """
-        search = state.search
         text_score = 0.0
         matched_clauses = 0
         for clause_contents in state.matched.values():
             best = max(
-                (clause_contents[content] for content in signature.content_ids if content in clause_contents),
+                (clause_contents[content] for content in content_ids if content in clause_contents),
                 default=None,
             )
             if best is not None:
                 text_score += best
                 matched_clauses += 1
-        if matched_clauses < search.min_clauses:
+        if matched_clauses < state.search.min_clauses:
             return None
-        score = text_score + cls._score_name(search.name_query, signature.name_lexemes, average_name_length)
-        test_case_hash = search.request_item.test_case_hash
-        if test_case_hash and signature.test_case_hash == test_case_hash:
-            score += test_case_boost
-        return score
+        return text_score
 
     @staticmethod
     def _item_filters(search: ItemSearch) -> list[ColumnElement[bool]]:
@@ -2772,6 +2809,10 @@ class PgDbAccess(DbAccess):
         project = int(launch_info.project)
         for batch in _chunks(requests, self.search_cfg.AnalysisQueryBatchSize):
             async with self._connect() as connection:
+                # Cluster queries of all logs share a few statement texts, so prepared statements switch to generic
+                # plans, which can't see the terms: they start from the index of a common exception, e.g. 5,000
+                # contents instead of 600 by the message, and are 5–10 times slower. Planning takes ~0.5 ms.
+                await connection.execute(text("SET LOCAL plan_cache_mode = force_custom_plan"))
                 term_requests = []
                 for log, min_similarity in batch:
                     kind = ContentKind.MERGED_LOG if log.merged else ContentKind.LOG

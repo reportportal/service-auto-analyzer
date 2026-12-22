@@ -26,7 +26,7 @@ from app.commons.model.test_item_index import LogData, TestItemHistoryData, Test
 from app.db.db_access import ClusterHit
 from app.db.os_client import OsClient
 from app.db.os_db_access import OsDbAccess
-from app.db.query_builder import ANALYSIS_QUERY_SIZE, AutoAnalysisQueryBuilder
+from app.db.query_builder import ANALYSIS_QUERY_SIZE, ItemQueryBuilder
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG, async_iter, collect
 
 PROJECT_ID = 42
@@ -194,11 +194,8 @@ async def test_search_for_similar_logs(db_access, os_client):
     nested = bool_query["must"][1]["nested"]
     assert nested["path"] == "logs"
     assert nested["score_mode"] == "sum"
-    assert {clause["more_like_this"]["fields"][0] for clause in nested["query"]["bool"]["should"]} == {"logs.message"}
-    assert [clause["more_like_this"]["like"] for clause in nested["query"]["bool"]["should"]] == [
-        "first error",
-        "second error",
-    ]
+    # The scroll does not score Test Items, so log messages are not searched: `SearchService` compares them
+    assert nested["query"]["bool"] == {"filter": [{"range": {"logs.log_level": {"gte": 40000}}}]}
 
 
 # Suggestions
@@ -531,7 +528,7 @@ def test_get_searched_log_indices(db_access, number_of_log_lines):
 
     result = db_access.get_searched_log_indices(launch, item)
 
-    assert result == AutoAnalysisQueryBuilder(DEFAULT_SEARCH_CONFIG).select_log_indices(item, number_of_log_lines)
+    assert result == ItemQueryBuilder(DEFAULT_SEARCH_CONFIG).select_log_indices(item, number_of_log_lines)
     assert result == [0, 1, 2]
 
 

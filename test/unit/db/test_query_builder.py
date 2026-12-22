@@ -22,9 +22,8 @@ from app.commons.model.test_item_index import LogData, TestItemIndexData
 from app.db.query_builder import (
     INNER_HITS_SIZE,
     MIN_TERMS_PER_LOG,
-    AutoAnalysisQueryBuilder,
     ErrorHashQueryBuilder,
-    SuggestQueryBuilder,
+    ItemQueryBuilder,
     add_start_time_decay,
     best_log_match,
     extract_log_matches,
@@ -59,7 +58,7 @@ def build_query(request_item: TestItemIndexData, search_cfg=DEFAULT_SEARCH_CONFI
         "filter_no_defect": True,
     }
     params.update(kwargs)
-    return AutoAnalysisQueryBuilder(search_cfg).build(request_item, **params)
+    return ItemQueryBuilder(search_cfg, filter_by_status_codes=True).build(request_item, **params)
 
 
 def get_log_clauses(query: dict[str, Any]) -> list[dict[str, Any]]:
@@ -107,19 +106,16 @@ def test_min_logs_to_match(min_logs_to_match: str):
         assert get_primary_mlt(clause)["minimum_should_match"] == "5<90%"
 
 
+@pytest.mark.parametrize("filter_by_status_codes", [True, False])
 @pytest.mark.parametrize(
-    "builder_class, number_of_log_lines, expected_field",
-    [
-        (AutoAnalysisQueryBuilder, -1, "detected_message_without_params_extended"),
-        (AutoAnalysisQueryBuilder, 5, "message"),
-        (SuggestQueryBuilder, -1, "detected_message_extended"),
-        (SuggestQueryBuilder, 5, "message_extended"),
-    ],
+    "number_of_log_lines, expected_field",
+    [(-1, "detected_message_without_params_extended"), (5, "message_extended")],
 )
-def test_primary_message_field(builder_class, number_of_log_lines: int, expected_field: str):
+def test_primary_message_field(filter_by_status_codes: bool, number_of_log_lines: int, expected_field: str):
+    """Auto-analysis and suggestions search by the same message fields."""
     request_item = build_request_item([build_log("1", "first error")])
 
-    query = builder_class(DEFAULT_SEARCH_CONFIG).build(
+    query = ItemQueryBuilder(DEFAULT_SEARCH_CONFIG, filter_by_status_codes).build(
         request_item,
         number_of_log_lines=number_of_log_lines,
         min_should_match="80%",
@@ -184,7 +180,7 @@ def test_suggest_log_clause_does_not_filter_by_status_codes(potential_status_cod
     """Suggestions show similar failures with different status codes as well, the codes only rank them."""
     request_item = build_request_item([build_log("1", "status error", potential_status_codes=potential_status_codes)])
 
-    query = SuggestQueryBuilder(DEFAULT_SEARCH_CONFIG).build(
+    query = ItemQueryBuilder(DEFAULT_SEARCH_CONFIG).build(
         request_item,
         number_of_log_lines=-1,
         min_should_match="80%",
@@ -395,23 +391,19 @@ def test_parse_log_inner_hits_name(name: str, expected_index: int | None):
 
 
 @pytest.mark.parametrize(
-    "builder_class, number_of_log_lines, expected_indices",
-    [
-        (AutoAnalysisQueryBuilder, -1, [0, 2]),
-        (AutoAnalysisQueryBuilder, 2, [0, 1, 2]),
-        (SuggestQueryBuilder, -1, [0, 2]),
-    ],
+    "number_of_log_lines, expected_indices",
+    [(-1, [0, 2]), (2, [0, 1, 2])],
 )
-def test_select_log_indices(builder_class, number_of_log_lines: int, expected_indices: list[int]):
+def test_select_log_indices(number_of_log_lines: int, expected_indices: list[int]):
     request_item = build_request_item(
         [
             build_log("1", "first error"),
-            LogData(log_id="2", log_level=40000, message="second error"),
+            LogData(log_id="2", log_level=40000, message_extended="second error"),
             build_log("3", "third error"),
         ]
     )
 
-    log_indices = builder_class(DEFAULT_SEARCH_CONFIG).select_log_indices(request_item, number_of_log_lines)
+    log_indices = ItemQueryBuilder(DEFAULT_SEARCH_CONFIG).select_log_indices(request_item, number_of_log_lines)
 
     assert log_indices == expected_indices
 

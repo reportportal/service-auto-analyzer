@@ -74,7 +74,7 @@
         },
         "message": {
           "type": "text",
-          "analyzer": "standard_english_analyzer"
+          "index": false
         },
         "message_extended": {
           "type": "text",
@@ -98,7 +98,7 @@
         },
         "detected_message_extended": {
           "type": "text",
-          "analyzer": "standard_english_analyzer"
+          "index": false
         },
         "detected_message_without_params_extended": {
           "type": "text",

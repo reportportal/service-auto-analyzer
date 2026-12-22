@@ -39,6 +39,8 @@ LOGGER = logging.getLogger("analyzerApp.pgClient")
 
 DRIVER_NAME = "postgresql+asyncpg"
 APPLICATION_NAME = "rp-analyzer"
+# Settings of the analyzer's sessions: its statements are index lookups, JIT compilation only adds to their time
+SERVER_SETTINGS: dict[str, str] = {"application_name": APPLICATION_NAME, "jit": "off"}
 HEALTH_CHECK_TIMEOUT = 10
 POOL_SIZE = 2
 POOL_MAX_OVERFLOW = 2
@@ -93,7 +95,7 @@ def create_pg_engine(
     # Imported here, so the mapping and its date utilities are not loaded until a database is created
     from app.db.pg_schema import SCHEMA_PLACEHOLDER
 
-    connect_args: dict[str, object] = {"server_settings": {"application_name": APPLICATION_NAME}}
+    connect_args: dict[str, object] = {"server_settings": dict(SERVER_SETTINGS)}
     if timeout is not None:
         connect_args["timeout"] = timeout
         connect_args["command_timeout"] = timeout

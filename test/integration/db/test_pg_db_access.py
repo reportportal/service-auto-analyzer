@@ -201,6 +201,11 @@ def terms(count: int) -> str:
 # Schema
 
 
+async def test_sessions_have_no_jit(engine: AsyncEngine):
+    async with engine.connect() as connection:
+        assert (await connection.execute(text("SHOW jit"))).scalar_one() == "off"
+
+
 async def test_schema_creation_is_idempotent(app_config: ApplicationConfig, engine: AsyncEngine):
     await pg_client.create_schema(engine, app_config.dbSchema)
 

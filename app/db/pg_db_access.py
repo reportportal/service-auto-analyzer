@@ -66,6 +66,7 @@ from sqlalchemy import (
     null,
     or_,
     select,
+    text,
     true,
     type_coerce,
     union,
@@ -2808,6 +2809,10 @@ class PgDbAccess(DbAccess):
         project = int(launch_info.project)
         for batch in _chunks(requests, self.search_cfg.AnalysisQueryBatchSize):
             async with self._connect() as connection:
+                # Cluster queries of all logs share a few statement texts, so prepared statements switch to generic
+                # plans, which can't see the terms: they start from the index of a common exception, e.g. 5,000
+                # contents instead of 600 by the message, and are 5–10 times slower. Planning takes ~0.5 ms.
+                await connection.execute(text("SET LOCAL plan_cache_mode = force_custom_plan"))
                 term_requests = []
                 for log, min_similarity in batch:
                     kind = ContentKind.MERGED_LOG if log.merged else ContentKind.LOG

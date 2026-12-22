@@ -773,6 +773,29 @@ def _cluster_ids(hits_groups: list[list]) -> list[list[tuple[str, list[str]]]]:
     ]
 
 
+async def test_cluster_queries_are_planned_with_their_values(db: PgDbAccess):
+    await db.index_test_items(
+        PROJECT_ID, [make_item("1", [make_log("11", terms(10), cluster_message="c", cluster_with_numbers=True)])]
+    )
+    plan_cache_modes = []
+    original_run = db._run_cluster_query
+
+    async def run_cluster_query(connection, query, merged):
+        plan_cache_modes.append((await connection.execute(text("SHOW plan_cache_mode"))).scalar_one())
+        return await original_run(connection, query, merged)
+
+    launch_info = LaunchInfoForClustering(launch=make_launch(), project=PROJECT_ID, numberOfLogLines=-1)
+    log = ClusterLog.create("request", terms(10), make_log("r", terms(10)))
+    with mock.patch.object(db, "_run_cluster_query", run_cluster_query):
+        hits = await collect(db.find_cluster_candidates(launch_info, [(log, 0.95)]))
+
+    assert [[hit.source.test_item_id for hit in batch] for batch in hits] == [["1"]]
+
+    assert plan_cache_modes == ["force_custom_plan"]
+    async with db._connect() as connection:
+        assert (await connection.execute(text("SHOW plan_cache_mode"))).scalar_one() == "auto"
+
+
 async def test_find_cluster_candidates(db: PgDbAccess):
     await db.index_test_items(
         PROJECT_ID,

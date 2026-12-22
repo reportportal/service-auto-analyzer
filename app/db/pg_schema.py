@@ -75,9 +75,7 @@ MAX_TSV_TEXT_LENGTH = 100_000
 TSV_SUFFIX = "_tsv"
 
 LOG_SEARCH_FIELDS = (
-    "message",
     "message_extended",
-    "detected_message_extended",
     "detected_message_without_params_extended",
     "potential_status_codes",
     "found_exceptions",
@@ -286,17 +284,13 @@ class LogContentRow(Base):
     content_id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     kind: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     content_hash: Mapped[str] = mapped_column(Text, nullable=False)
-    message: Mapped[Optional[str]] = mapped_column(Text)
     message_extended: Mapped[Optional[str]] = mapped_column(Text)
-    detected_message_extended: Mapped[Optional[str]] = mapped_column(Text)
     detected_message_without_params_extended: Mapped[Optional[str]] = mapped_column(Text)
     potential_status_codes: Mapped[Optional[str]] = mapped_column(Text)
     found_exceptions: Mapped[Optional[str]] = mapped_column(Text)
     whole_message: Mapped[Optional[str]] = mapped_column(Text)
 
-    message_tsv: Mapped[Any] = _tsv_column("message")
     message_extended_tsv: Mapped[Any] = _tsv_column("message_extended")
-    detected_message_extended_tsv: Mapped[Any] = _tsv_column("detected_message_extended")
     detected_message_without_params_extended_tsv: Mapped[Any] = _tsv_column("detected_message_without_params_extended")
     potential_status_codes_tsv: Mapped[Any] = _tsv_column("potential_status_codes")
     found_exceptions_tsv: Mapped[Any] = _tsv_column("found_exceptions")
@@ -349,6 +343,8 @@ class LogRow(Base):
     cluster_message: Mapped[str] = mapped_column(Text, nullable=False, default="")
     cluster_with_numbers: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     original_message: Mapped[Optional[str]] = mapped_column(Text)
+    message: Mapped[Optional[str]] = mapped_column(Text)
+    detected_message_extended: Mapped[Optional[str]] = mapped_column(Text)
     message_without_params_extended: Mapped[Optional[str]] = mapped_column(Text)
     message_without_params_and_brackets: Mapped[Optional[str]] = mapped_column(Text)
     detected_message: Mapped[Optional[str]] = mapped_column(Text)

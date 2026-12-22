@@ -20,7 +20,6 @@ One query is built per request Test Item. Every request log gets its own `nested
 the request logs by the inner hits name.
 """
 
-from abc import ABCMeta, abstractmethod
 from datetime import datetime
 from typing import Any, Iterable, Optional
 
@@ -36,7 +35,6 @@ from app.commons.model.launch_objects import (
 )
 from app.commons.model.ml import ModelType
 from app.commons.model.test_item_index import LogData, TestItemIndexData
-from app.utils import text_processing
 
 LOGS_FOUND_EXCEPTIONS_FIELD = "logs.found_exceptions"
 
@@ -542,24 +540,34 @@ def add_start_time_decay(
     return result
 
 
-class ItemQueryBuilder(metaclass=ABCMeta):
-    """Base builder of queries which search for Test Items similar to the request one by all its logs."""
+class ItemQueryBuilder:
+    """Builder of queries which search for Test Items similar to the request one by all its logs.
+
+    Auto-analysis and suggestions, with their model trainings, search by the same message fields; Auto-analysis also
+    filters found logs by status codes.
+    """
 
     search_cfg: SearchConfig
-    filter_by_status_codes: bool = False
+    filter_by_status_codes: bool
     """Whether found logs must have exactly the same status codes as the request log, not only be boosted by them."""
 
-    def __init__(self, search_cfg: SearchConfig) -> None:
-        self.search_cfg = search_cfg
+    def __init__(self, search_cfg: SearchConfig, filter_by_status_codes: bool = False) -> None:
+        """Initialize the builder.
 
-    @abstractmethod
-    def choose_message_field(self, number_of_log_lines: int) -> str:
+        :param search_cfg: Search configuration
+        :param filter_by_status_codes: Whether found logs must have exactly the same status codes as the request log
+        """
+        self.search_cfg = search_cfg
+        self.filter_by_status_codes = filter_by_status_codes
+
+    @staticmethod
+    def choose_message_field(number_of_log_lines: int) -> str:
         """Choose the primary message field, which every found log must be similar by.
 
         :param number_of_log_lines: Number of log lines to use, -1 means all lines
         :return: Log field name
         """
-        ...
+        return "detected_message_without_params_extended" if number_of_log_lines == -1 else "message_extended"
 
     def select_logs(self, request_item: TestItemIndexData, message_field: str) -> list[tuple[int, LogData]]:
         """Select the request logs the query searches by: the last ones with a non-empty primary message field.
@@ -739,22 +747,6 @@ class ItemQueryBuilder(metaclass=ABCMeta):
         return query
 
 
-class AutoAnalysisQueryBuilder(ItemQueryBuilder):
-    """Query builder for Auto-analysis and Auto-analysis model training."""
-
-    filter_by_status_codes = True
-
-    def choose_message_field(self, number_of_log_lines: int) -> str:
-        return "detected_message_without_params_extended" if number_of_log_lines == -1 else "message"
-
-
-class SuggestQueryBuilder(ItemQueryBuilder):
-    """Query builder for suggestions and suggestion model training."""
-
-    def choose_message_field(self, number_of_log_lines: int) -> str:
-        return "detected_message_extended" if number_of_log_lines == -1 else "message_extended"
-
-
 class ErrorHashQueryBuilder:
     """Builder of queries which find the latest analyzed Test Items failed with the same error.
 
@@ -874,31 +866,17 @@ def build_cluster_item_query(launch_id: int | str, cluster_id: int | str) -> dic
     }
 
 
-def build_search_logs_query(
-    search_req: SearchLogs, log_messages: list[str], size: int, search_cfg: SearchConfig
-) -> dict[str, Any]:
-    """Build a query to find "To Investigate" Test Items of the given launches with logs similar to the given ones.
+def build_search_logs_query(search_req: SearchLogs, size: int, search_cfg: SearchConfig) -> dict[str, Any]:
+    """Build a query to find "To Investigate" Test Items of the given launches with an error log.
+
+    The query is scrolled, which does not score documents, so it does not search by log messages: found Test Items are
+    compared with the request logs by `SearchService`.
 
     :param search_req: Search request
-    :param log_messages: Prepared log messages to search by
     :param size: Page size of the scroll
     :param search_cfg: Search configuration
     :return: OpenSearch query
     """
-    min_should_match = text_processing.prepare_es_min_should_match(
-        search_req.analyzerConfig.searchLogsMinShouldMatch / 100
-    )
-    nested_should = [
-        build_more_like_this_query(
-            min_should_match,
-            message,
-            field_name="logs.message",
-            boost=BOOST_NEUTRAL,
-            max_query_terms=search_cfg.MaxQueryTerms,
-        )
-        for message in log_messages
-    ]
-
     query: dict[str, Any] = {
         "size": size,
         "query": {
@@ -929,7 +907,6 @@ def build_search_logs_query(
                                             }
                                         }
                                     ],
-                                    "should": nested_should,
                                 }
                             },
                         }

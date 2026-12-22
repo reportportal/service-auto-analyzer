@@ -161,10 +161,8 @@ from app.db.query_builder import (
     LOGS_PATH,
     MERGED_LOGS_PATH,
     TEST_ITEM_SOURCE_FIELDS,
-    AutoAnalysisQueryBuilder,
     ErrorHashQueryBuilder,
     ItemQueryBuilder,
-    SuggestQueryBuilder,
     add_constraints_for_launches_into_query,
     add_constraints_for_launches_into_query_suggest,
     add_training_launch_boosts,
@@ -701,8 +699,8 @@ class PgDbAccess(DbAccess):
     search_cfg: SearchConfig
     text_search_config: str
     launch_boost: float
-    analysis_query_builder: AutoAnalysisQueryBuilder
-    suggest_query_builder: SuggestQueryBuilder
+    analysis_query_builder: ItemQueryBuilder
+    suggest_query_builder: ItemQueryBuilder
     error_hash_query_builder: ErrorHashQueryBuilder
     _engine: Optional[AsyncEngine]
 
@@ -725,8 +723,8 @@ class PgDbAccess(DbAccess):
         self.search_cfg = search_cfg or SearchConfig()
         self.text_search_config = pg_client.get_text_search_config(app_config)
         self.launch_boost = abs(self.search_cfg.BoostLaunch)
-        self.analysis_query_builder = AutoAnalysisQueryBuilder(self.search_cfg)
-        self.suggest_query_builder = SuggestQueryBuilder(self.search_cfg)
+        self.analysis_query_builder = ItemQueryBuilder(self.search_cfg, filter_by_status_codes=True)
+        self.suggest_query_builder = ItemQueryBuilder(self.search_cfg)
         self.error_hash_query_builder = ErrorHashQueryBuilder(self.search_cfg)
         self._engine = engine
 

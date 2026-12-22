@@ -38,10 +38,8 @@ from app.db.db_access import ClusterHit, DbAccess
 from app.db.os_client import OsClient
 from app.db.query_builder import (
     ANALYSIS_QUERY_SIZE,
-    AutoAnalysisQueryBuilder,
     ErrorHashQueryBuilder,
     ItemQueryBuilder,
-    SuggestQueryBuilder,
     add_constraints_for_launches_into_query,
     add_constraints_for_launches_into_query_suggest,
     add_start_time_decay,
@@ -63,8 +61,8 @@ class OsDbAccess(DbAccess):
     search_cfg: SearchConfig
     os_client: OsClient
     launch_boost: float
-    analysis_query_builder: AutoAnalysisQueryBuilder
-    suggest_query_builder: SuggestQueryBuilder
+    analysis_query_builder: ItemQueryBuilder
+    suggest_query_builder: ItemQueryBuilder
     error_hash_query_builder: ErrorHashQueryBuilder
 
     def __init__(
@@ -85,8 +83,8 @@ class OsDbAccess(DbAccess):
         self.search_cfg = search_cfg or SearchConfig()
         self.os_client = os_client or OsClient(app_config=app_config)
         self.launch_boost = abs(self.search_cfg.BoostLaunch)
-        self.analysis_query_builder = AutoAnalysisQueryBuilder(self.search_cfg)
-        self.suggest_query_builder = SuggestQueryBuilder(self.search_cfg)
+        self.analysis_query_builder = ItemQueryBuilder(self.search_cfg, filter_by_status_codes=True)
+        self.suggest_query_builder = ItemQueryBuilder(self.search_cfg)
         self.error_hash_query_builder = ErrorHashQueryBuilder(self.search_cfg)
 
     async def aclose(self) -> None:
@@ -188,7 +186,7 @@ class OsDbAccess(DbAccess):
     async def search_for_similar_logs(
         self, search_req: SearchLogs, log_messages: list[str]
     ) -> list[Hit[TestItemIndexData]]:
-        query = build_search_logs_query(search_req, log_messages, self.app_config.esChunkNumber, self.search_cfg)
+        query = build_search_logs_query(search_req, self.app_config.esChunkNumber, self.search_cfg)
         return [hit async for hit in self.os_client.search(search_req.projectId, query)]
 
     def _build_suggest_query(self, test_item_info: TestItemInfo, request_item: TestItemIndexData) -> dict[str, Any]:

@@ -843,6 +843,28 @@ def same_test(item: TestItemIndexData, name: str = "same test") -> TestItemIndex
     return item
 
 
+async def test_logs_differing_by_not_searched_fields_share_a_content(
+    db: PgDbAccess, engine: AsyncEngine, app_config: ApplicationConfig
+):
+    def log_with_numbers(log_id: str, number: int) -> LogData:
+        return make_log(log_id, "alpha bravo").model_copy(
+            update={"message": f"alpha bravo {number}", "detected_message_extended": f"alpha bravo {number}"}
+        )
+
+    await db.index_test_items(
+        PROJECT_ID, [make_item("1", [log_with_numbers("11", 1)]), make_item("2", [log_with_numbers("21", 2)])]
+    )
+
+    assert await count_rows(engine, app_config, "log_content") == 1
+    stored = {item.test_item_id: item async for item in db._iter_items(PROJECT_ID, text("true"), ALL_FIELDS)}
+    assert [(log.message, log.detected_message_extended) for log in stored["1"].logs] == [
+        ("alpha bravo 1", "alpha bravo 1")
+    ]
+    assert [(log.message, log.detected_message_extended) for log in stored["2"].logs] == [
+        ("alpha bravo 2", "alpha bravo 2")
+    ]
+
+
 async def test_index_stores_contents_once(db: PgDbAccess, engine: AsyncEngine, app_config: ApplicationConfig):
     await db.index_test_items(
         PROJECT_ID,
@@ -857,7 +879,12 @@ async def test_index_stores_contents_once(db: PgDbAccess, engine: AsyncEngine, a
     assert await count_rows(engine, app_config, "log") == 5
     assert await count_rows(engine, app_config, "log_content") == 2
     assert await count_rows(engine, app_config, "signature") == 3
-    assert await term_counts(engine, app_config, "log.message") == {"": 2, "alpha": 1, "bravo": 1, "charlie": 1}
+    assert await term_counts(engine, app_config, "log.message_extended") == {
+        "": 2,
+        "alpha": 1,
+        "bravo": 1,
+        "charlie": 1,
+    }
     # "same" is a stopword
     assert await term_counts(engine, app_config, "test_item.test_item_name") == {"": 3, "test": 3, "1": 1, "2": 1}
     stored = await collect(db.iter_items_by_issue_types(PROJECT_ID, ["pb"]))
@@ -884,7 +911,7 @@ async def test_deletes_remove_contents_and_signatures_nothing_refers_to(
 
     assert await db.delete_by_launch_ids(PROJECT_ID, ["7"]) == 1
     assert await count_rows(engine, app_config, "log_content") == 1
-    assert await term_counts(engine, app_config, "log.message") == {"": 1, "alpha": 1, "bravo": 1}
+    assert await term_counts(engine, app_config, "log.message_extended") == {"": 1, "alpha": 1, "bravo": 1}
 
     assert await db.delete_test_items(PROJECT_ID, ["2"]) == 1
     assert await count_rows(engine, app_config, "signature") == 2
@@ -904,7 +931,7 @@ async def test_replaced_test_items_release_old_contents(
 
     assert await count_rows(engine, app_config, "log_content") == 1
     assert await count_rows(engine, app_config, "signature") == 1
-    assert await term_counts(engine, app_config, "log.message") == {"": 1, "charlie": 1}
+    assert await term_counts(engine, app_config, "log.message_extended") == {"": 1, "charlie": 1}
 
 
 async def test_delete_index_removes_contents_of_the_project_only(
@@ -917,7 +944,7 @@ async def test_delete_index_removes_contents_of_the_project_only(
 
     assert await count_rows(engine, app_config, "log_content") == 1
     assert await count_rows(engine, app_config, "signature") == 1
-    assert await term_counts(engine, app_config, "log.message") == {"": 1, "alpha": 1, "bravo": 1}
+    assert await term_counts(engine, app_config, "log.message_extended") == {"": 1, "alpha": 1, "bravo": 1}
 
 
 async def test_deleted_logs_change_the_signature(db: PgDbAccess, engine: AsyncEngine, app_config: ApplicationConfig):
@@ -961,7 +988,7 @@ async def test_deleting_the_last_logs_releases_merged_log_contents(
     assert await count_rows(engine, app_config, "test_item") == 1
     assert await count_rows(engine, app_config, "merged_log") == 1
     assert await count_rows(engine, app_config, "log_content") == 2
-    assert await term_counts(engine, app_config, "log.message") == {"": 1, "echo": 1}
+    assert await term_counts(engine, app_config, "log.message_extended") == {"": 1, "echo": 1}
     assert await term_counts(engine, app_config, "merged_log.whole_message") == {"": 1, "foxtrot": 1}
 
 

@@ -2041,6 +2041,9 @@ class PgDbAccess(DbAccess):
     def _score_signatures(self, states: Sequence[SearchState], signatures: dict[int, SignatureMatch]) -> None:
         """Score signatures with matched contents: the best content per request log, the test name and case hash.
 
+        Many signatures share a content set or a test name, so the text score is computed once per search and content
+        set, and the name score once per search and name.
+
         :param states: Searches with matched contents, signatures which match enough request logs are put into them
         :param signatures: Signatures with any matched content
         """
@@ -2049,49 +2052,62 @@ class PgDbAccess(DbAccess):
         named = [len(set(signature.name_lexemes)) for signature in signatures.values() if signature.name_lexemes]
         average_name_length = sum(named) / len(named) if named else 0.0
         scored: dict[int, dict[int, ScoredSignature]] = {state.position: {} for state in states}
+        searches_by_contents: dict[tuple[int, ...], list[SearchState]] = {}
+        text_scores: dict[tuple[int, tuple[int, ...]], Optional[float]] = {}
+        name_scores: dict[tuple[int, tuple[str, ...]], float] = {}
         for signature in signatures.values():
-            signature_users = {
-                id(user): user
-                for content_id in signature.content_ids
-                for user in searches_by_content.get(content_id, ())
-            }
-            for state in signature_users.values():
-                score = self._score_signature(state, signature, average_name_length, test_case_boost)
-                if score is not None:
-                    scored[state.position][signature.signature_id] = ScoredSignature(signature.signature_id, score)
+            content_ids = signature.content_ids
+            signature_searches = searches_by_contents.get(content_ids)
+            if signature_searches is None:
+                signature_searches = list(
+                    {
+                        id(state): state
+                        for content_id in content_ids
+                        for state in searches_by_content.get(content_id, ())
+                    }.values()
+                )
+                searches_by_contents[content_ids] = signature_searches
+            for state in signature_searches:
+                text_key = (state.position, content_ids)
+                if text_key not in text_scores:
+                    text_scores[text_key] = self._score_contents(state, content_ids)
+                text_score = text_scores[text_key]
+                if text_score is None:
+                    continue
+                name_key = (state.position, signature.name_lexemes)
+                name_score = name_scores.get(name_key)
+                if name_score is None:
+                    name_score = self._score_name(state.search.name_query, signature.name_lexemes, average_name_length)
+                    name_scores[name_key] = name_score
+                score = text_score + name_score
+                test_case_hash = state.search.request_item.test_case_hash
+                if test_case_hash and signature.test_case_hash == test_case_hash:
+                    score += test_case_boost
+                scored[state.position][signature.signature_id] = ScoredSignature(signature.signature_id, score)
         for state in states:
             state.signatures = sorted(scored[state.position].values(), key=lambda item: -item.score)
 
-    @classmethod
-    def _score_signature(
-        cls, state: SearchState, signature: SignatureMatch, average_name_length: float, test_case_boost: float
-    ) -> Optional[float]:
-        """Score a signature for a search: the best content per request log, the test name and case hash.
+    @staticmethod
+    def _score_contents(state: SearchState, content_ids: Sequence[int]) -> Optional[float]:
+        """Score a content set for a search: the sum of the best content score per request log.
 
         :param state: The search with matched contents
-        :param signature: The signature
-        :param average_name_length: Average number of lexemes of the names of the candidates
-        :param test_case_boost: Boost of the same test case hash
-        :return: The score, or None if the signature matches fewer request logs than the search requires
+        :param content_ids: The content set of a signature
+        :return: The score, or None if the content set matches fewer request logs than the search requires
         """
-        search = state.search
         text_score = 0.0
         matched_clauses = 0
         for clause_contents in state.matched.values():
             best = max(
-                (clause_contents[content] for content in signature.content_ids if content in clause_contents),
+                (clause_contents[content] for content in content_ids if content in clause_contents),
                 default=None,
             )
             if best is not None:
                 text_score += best
                 matched_clauses += 1
-        if matched_clauses < search.min_clauses:
+        if matched_clauses < state.search.min_clauses:
             return None
-        score = text_score + cls._score_name(search.name_query, signature.name_lexemes, average_name_length)
-        test_case_hash = search.request_item.test_case_hash
-        if test_case_hash and signature.test_case_hash == test_case_hash:
-            score += test_case_boost
-        return score
+        return text_score
 
     @staticmethod
     def _item_filters(search: ItemSearch) -> list[ColumnElement[bool]]:

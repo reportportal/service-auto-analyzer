@@ -20,6 +20,7 @@ from functools import lru_cache
 from typing import Iterable, Optional
 
 import nltk
+import numpy as np
 from nltk.stem import WordNetLemmatizer
 from scipy.sparse import csr_matrix
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -1042,6 +1043,17 @@ def calculate_text_similarity(base_text: Optional[str], other_texts: list[str]) 
     return calculate_text_similarity_batch([base_text], other_texts)[0]
 
 
+DEDUP_TOKEN = re.compile(r"\b\w+\b")
+"""The token pattern of the vectorizer: a text without a token cannot be vectorized."""
+
+DEDUP_DENSE_LIMIT = 2_000
+"""Maximum number of texts all pairs of which are compared at once."""
+
+DEDUP_SAME_TEXT_THRESHOLD = 0.99
+"""Maximum threshold equal texts are taken as similar at without computing their similarity, which is 1.0 up to a
+rounding error."""
+
+
 def find_last_unique_texts(threshold: float, texts: list[str]) -> list[int]:
     """Find the last occurrence indices of unique texts using similarity-based deduplication.
 
@@ -1071,20 +1083,23 @@ def find_last_unique_texts(threshold: float, texts: list[str]) -> list[int]:
     if not texts:
         raise ValueError("Input texts cannot be empty")
 
+    count = len(texts)
+    # A single text or equal texts need no vectorizer: most Test Items have one or two error logs
+    if DEDUP_TOKEN.search(texts[0]) and (
+        count == 1 or (threshold <= DEDUP_SAME_TEXT_THRESHOLD and texts.count(texts[0]) == count)
+    ):
+        return [count - 1]
     matrix = __calculate_tfidf_matrix(texts, use_idf=True)
-    result = set()
-    for i in range(len(texts) - 1):
+    # One similarity matrix per call instead of one `cosine_similarity` call per text
+    similarity = cosine_similarity(matrix) if count <= DEDUP_DENSE_LIMIT else None
+    result: set[int] = set()
+    for i in range(count - 1):
         if i in result:
             continue
-        first_vector = matrix[i]
-        other_vectors = matrix[i + 1 :]
-        similarity_vector = cosine_similarity(first_vector, other_vectors)[0]
-        use_index = i
-        for si, s in enumerate(similarity_vector):
-            if s >= threshold:
-                use_index = i + 1 + si
-        result.add(use_index)
-    result.add(len(texts) - 1)
+        row = similarity[i, i + 1 :] if similarity is not None else cosine_similarity(matrix[i], matrix[i + 1 :])[0]
+        hits = np.flatnonzero(row >= threshold)
+        result.add(i + 1 + int(hits[-1]) if len(hits) else i)
+    result.add(count - 1)
     return sorted(result)
 
 

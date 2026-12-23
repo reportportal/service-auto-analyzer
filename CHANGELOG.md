@@ -12,6 +12,8 @@
 - PostgreSQL storage of indexed Test Items as an alternative to OpenSearch, switched with the `RP_DB_TYPE` config parameter and configured with the same `RP_DB_HOST`, `RP_DB_PORT`, `RP_DB_USER`, `RP_DB_PASS` and `RP_DB_NAME` parameters as ReportPortal API service: the analyzer creates its own schema (`RP_DB_SCHEMA`, `analyzer` by default) with tables shared by all projects, and searches them with PostgreSQL full-text search, by @HardNorth
 - `ES_BOOST_MA` defaults to `0.5` with PostgreSQL: PostgreSQL adds the boost as it is to a log text score which differs by at most `0.8` between matching logs, so a larger boost lets manually analyzed Test Items of other tests push out textually closer auto-analyzed ones; it only breaks ties between equal texts, by @HardNorth
 ### Changed
+- PostgreSQL storage is faster and takes less server memory: new Test Items are indexed without the search for replaced rows, rows are inserted with one cached statement, cluster queries are built once per shape and run on several connections, searches skip transaction round trips, and a connection keeps 10 prepared statements instead of 100, by @DzmitryHumianiuk
+- Similar logs of a Test Item are dropped with one similarity matrix instead of a comparison per log, and without a vectorizer for a single or repeated log, by @DzmitryHumianiuk
 - Auto-analysis runs as a chain of handlers, each of which analyzes the Test Items it can and passes the rest on, by @HardNorth
 - AMQP message processing moved to an asyncio coordinator on `aio-pika`: a hung task restarts only the worker which runs it, by @HardNorth
 - `index`, `analyze` and `namespace_finder` requests with launches of several projects are split and processed per project, by @HardNorth

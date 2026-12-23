@@ -347,18 +347,23 @@ STATUS_CODES_PATTERNS = [
 ]
 
 
+def _get_matched_codes(match: re.Match[str]) -> list[str]:
+    """Get non-empty status codes captured by a status code pattern match.
+
+    :param match: The match of one of the status code patterns.
+    :return: Stripped captured codes, without empty ones.
+    """
+    codes = (code.strip() for code in match.groups() if code)
+    return [code for code in codes if code]
+
+
 def get_potential_status_codes(text: str) -> list[str]:
     potential_codes_list = []
     for line in text.split("\n"):
         for pattern in STATUS_CODES_PATTERNS:
             result = pattern.search(line)
-            if not result:
-                continue
-            for found_code in result.groups():
-                if found_code:
-                    strip_code = found_code.strip()
-                    if strip_code:
-                        potential_codes_list.append(strip_code)
+            if result:
+                potential_codes_list.extend(_get_matched_codes(result))
     return potential_codes_list
 
 
@@ -943,7 +948,7 @@ def preprocess_text_for_similarity_joined(text: str) -> str:
     return " ".join(preprocess_text_for_similarity(text))
 
 
-def __calculate_tfidf_matrix(all_texts: list[str], *, use_idf: bool = False) -> csr_matrix:
+def _calculate_tfidf_matrix(all_texts: list[str], *, use_idf: bool = False) -> csr_matrix:
     # Use TF-IDF vectorization and cosine similarity for efficient computation
     vectorizer = TfidfVectorizer(
         lowercase=False,  # Already lowercased in preprocessing
@@ -959,11 +964,79 @@ def __calculate_tfidf_matrix(all_texts: list[str], *, use_idf: bool = False) -> 
     return tf_matrix
 
 
+class _BaseSimilarityMatrix:
+    """Cosine similarity of distinct non-empty preprocessed base texts against all distinct non-empty texts."""
+
+    _matrix: Optional[np.ndarray]
+    _base_rows: dict[str, int]
+    _columns: dict[str, int]
+
+    def __init__(self, processed_bases: list[str], processed_others: list[str]) -> None:
+        """Calculate the similarity matrix.
+
+        :param processed_bases: Preprocessed texts to compare from
+        :param processed_others: Preprocessed texts to compare against
+        """
+        # Only rows that need a real cosine computation go into the matrix.
+        self._columns = {}
+        for processed in processed_bases + processed_others:
+            if processed.strip() and processed not in self._columns:
+                self._columns[processed] = len(self._columns)
+
+        # Only base texts are compared, so the matrix has a row per distinct base text, not per every text: comparing
+        # other texts with each other would grow with the square of their number.
+        self._base_rows = {}
+        for processed in processed_bases:
+            if processed in self._columns and processed not in self._base_rows:
+                self._base_rows[processed] = len(self._base_rows)
+
+        self._matrix = None
+        if self._columns and self._base_rows:
+            tf_matrix = _calculate_tfidf_matrix(list(self._columns))
+            base_matrix = tf_matrix[[self._columns[processed] for processed in self._base_rows]]
+            self._matrix = cosine_similarity(base_matrix, tf_matrix)
+
+    def get_similarity(self, processed_base: str, processed_other: str) -> float:
+        """Get cosine similarity of two non-empty preprocessed texts.
+
+        :param processed_base: Preprocessed base text to compare from
+        :param processed_other: Preprocessed text to compare against
+        :return: The cosine similarity
+        """
+        assert self._matrix is not None
+        return float(self._matrix[self._base_rows[processed_base], self._columns[processed_other]])
+
+
+def _get_trivial_similarity(
+    base_text: str, other_text: str, processed_base: str, processed_other: str, base_valid: bool, other_valid: bool
+) -> Optional[SimilarityResult]:
+    """Get similarity of two texts if it does not need the similarity matrix.
+
+    :param base_text: Text to compare from
+    :param other_text: Text to compare against
+    :param processed_base: Preprocessed text to compare from
+    :param processed_other: Preprocessed text to compare against
+    :param base_valid: Whether the preprocessed text to compare from is not empty
+    :param other_valid: Whether the preprocessed text to compare against is not empty
+    :return: The similarity, or None if it should be read from the similarity matrix
+    """
+    if not base_valid and not other_valid:
+        both_empty = not base_text.strip() and not other_text.strip()
+        return SimilarityResult(
+            similarity=0.0 if both_empty else float(base_text == other_text), both_empty=both_empty
+        )
+    if not base_valid or not other_valid:
+        return SimilarityResult(similarity=0.0, both_empty=False)
+    if processed_base == processed_other:
+        return SimilarityResult(similarity=1.0, both_empty=False)
+    return None
+
+
 def calculate_text_similarity_batch(base_texts: list[str], other_texts: list[str]) -> list[list[SimilarityResult]]:
     """Calculate similarity of every base text against every other text, in one pass.
 
     A single term-frequency matrix is fitted for all texts rather than one per base text. That is
-    sound because `__calculate_tfidf_matrix` is used with ``use_idf=False``: each row is an
+    sound because `_calculate_tfidf_matrix` is used with ``use_idf=False``: each row is an
     L2-normalized term-count vector, so the cosine similarity of two rows does not depend on
     which other documents were in the fit - vocabulary contributed by other documents is zero in
     both rows of the pair.
@@ -977,50 +1050,21 @@ def calculate_text_similarity_batch(base_texts: list[str], other_texts: list[str
 
     processed_bases = [preprocess_text_for_similarity_joined(text) for text in base_texts]
     processed_others = [preprocess_text_for_similarity_joined(text) for text in other_texts]
-
-    # Only rows that need a real cosine computation go into the matrix.
-    needs_matrix: dict[str, int] = {}
-    for processed in processed_bases + processed_others:
-        if processed.strip() and processed not in needs_matrix:
-            needs_matrix[processed] = len(needs_matrix)
-
-    # Only base texts are compared, so the matrix has a row per distinct base text, not per every text: comparing
-    # other texts with each other would grow with the square of their number.
-    base_rows: dict[str, int] = {}
-    for processed in processed_bases:
-        if processed in needs_matrix and processed not in base_rows:
-            base_rows[processed] = len(base_rows)
-
-    similarity_matrix = None
-    if needs_matrix and base_rows:
-        tf_matrix = __calculate_tfidf_matrix(list(needs_matrix))
-        base_matrix = tf_matrix[[needs_matrix[processed] for processed in base_rows]]
-        similarity_matrix = cosine_similarity(base_matrix, tf_matrix)
+    others_valid = [bool(processed.strip()) for processed in processed_others]
+    similarity_matrix = _BaseSimilarityMatrix(processed_bases, processed_others)
 
     all_results: list[list[SimilarityResult]] = []
-    for base_idx, processed_base_text in enumerate(processed_bases):
-        base_text = base_texts[base_idx]
-        base_text_is_valid = bool(processed_base_text.strip())
+    for base_text, processed_base in zip(base_texts, processed_bases):
+        base_valid = bool(processed_base.strip())
         row: list[SimilarityResult] = []
-        for other_idx, processed_other_text in enumerate(processed_others):
-            other_text = other_texts[other_idx]
-            processed_other_text_strip = processed_other_text.strip()
-            if not base_text_is_valid and not processed_other_text_strip:
-                base_both_empty = not base_text.strip() and not other_text.strip()
-                row.append(
-                    SimilarityResult(
-                        similarity=0.0 if base_both_empty else float(base_text == other_text),
-                        both_empty=base_both_empty,
-                    )
-                )
-            elif not base_text_is_valid or not processed_other_text_strip:
-                row.append(SimilarityResult(similarity=0.0, both_empty=False))
-            elif processed_base_text == processed_other_text:
-                row.append(SimilarityResult(similarity=1.0, both_empty=False))
-            else:
-                assert similarity_matrix is not None
-                value = similarity_matrix[base_rows[processed_base_text], needs_matrix[processed_other_text]]
-                row.append(SimilarityResult(similarity=float(value), both_empty=False))
+        for other_text, processed_other, other_valid in zip(other_texts, processed_others, others_valid):
+            result = _get_trivial_similarity(
+                base_text, other_text, processed_base, processed_other, base_valid, other_valid
+            )
+            if result is None:
+                similarity = similarity_matrix.get_similarity(processed_base, processed_other)
+                result = SimilarityResult(similarity=similarity, both_empty=False)
+            row.append(result)
         all_results.append(row)
     return all_results
 
@@ -1081,7 +1125,7 @@ def find_last_unique_texts(threshold: float, texts: list[str]) -> list[int]:
     # error logs
     if DEDUP_TOKEN.search(texts[0]) and texts.count(texts[0]) == count:
         return [count - 1]
-    matrix = __calculate_tfidf_matrix(texts, use_idf=True)
+    matrix = _calculate_tfidf_matrix(texts, use_idf=True)
     # Similarities of a batch of texts with all texts at once instead of one `cosine_similarity` call per text
     batch_start = -1
     similarity = np.empty((0, count))

@@ -452,8 +452,9 @@ class DefectTypeModelTraining:
         label_info["time_spent"] += monotonic() - time_training
         return use_custom_model, proportion_binary_labels
 
+    # noinspection unused-parameter
     def _create_model(
-        self, project_id: int, model_folder: str, train_data: list[TrainingEntry[str]]
+        self, project_id: int, model_folder: str, train_data: list[TrainingEntry[str]]  # NOSONAR
     ) -> DefectTypeModel:
         """Create the model to train.
 

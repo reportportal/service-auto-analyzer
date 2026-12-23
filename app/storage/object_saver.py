@@ -41,7 +41,7 @@ def create_opendal_client(app_config: ApplicationConfig) -> Storage:
 STORAGE_FACTORIES: dict[str, Callable[[ApplicationConfig], Storage]] = {
     "filesystem": create_filesystem_client,
     "s3": create_s3_client,
-    **{datastore_type: create_opendal_client for datastore_type in OPENDAL_DATASTORE_TYPES},
+    **dict.fromkeys(OPENDAL_DATASTORE_TYPES, create_opendal_client),
 }
 
 _STORAGES: dict[str, Storage] = {}

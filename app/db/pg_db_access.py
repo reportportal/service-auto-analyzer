@@ -591,6 +591,18 @@ class SignatureMatch:
     name_lexemes: tuple[str, ...]
 
 
+@dataclass
+class SignatureScoreCache:
+    """Scores which signatures share within one scoring: a content set and a test name are scored once per search."""
+
+    average_name_length: float
+    """Average number of lexemes of the names of the scored signatures."""
+    text_scores: dict[tuple[int, tuple[int, ...]], Optional[float]] = field(default_factory=dict)
+    """Search positions and content sets mapped to their text scores."""
+    name_scores: dict[tuple[int, tuple[str, ...]], float] = field(default_factory=dict)
+    """Search positions and test name lexemes mapped to their name scores."""
+
+
 @dataclass(frozen=True)
 class FoundItem:
     """A found Test Item with its final score."""
@@ -2092,6 +2104,33 @@ class PgDbAccess(DbAccess):
         length_norm = (BM25_K1 + 1) / (1 + BM25_K1 * (1 - BM25_B + BM25_B * relative_length))
         return sum(weights[position] for position in matched) * length_norm / sum(weights) * BOOST_SUPPORTING
 
+    def _score_signature(
+        self, state: SearchState, signature: SignatureMatch, cache: SignatureScoreCache
+    ) -> Optional[float]:
+        """Score a signature for a search: the text score of its contents, the test name and case hash scores.
+
+        :param state: The search with matched contents
+        :param signature: The signature to score
+        :param cache: Scores computed for other signatures of the same scoring, new scores are put into it
+        :return: The score, or None if the signature's contents match fewer request logs than the search requires
+        """
+        text_key = (state.position, signature.content_ids)
+        if text_key not in cache.text_scores:
+            cache.text_scores[text_key] = self._score_contents(state, signature.content_ids)
+        text_score = cache.text_scores[text_key]
+        if text_score is None:
+            return None
+        name_key = (state.position, signature.name_lexemes)
+        name_score = cache.name_scores.get(name_key)
+        if name_score is None:
+            name_score = self._score_name(state.search.name_query, signature.name_lexemes, cache.average_name_length)
+            cache.name_scores[name_key] = name_score
+        score = text_score + name_score
+        test_case_hash = state.search.request_item.test_case_hash
+        if test_case_hash and signature.test_case_hash == test_case_hash:
+            score += abs(self.search_cfg.BoostTestCaseHash)
+        return score
+
     def _score_signatures(self, states: Sequence[SearchState], signatures: dict[int, SignatureMatch]) -> None:
         """Score signatures with matched contents: the best content per request log, the test name and case hash.
 
@@ -2102,13 +2141,10 @@ class PgDbAccess(DbAccess):
         :param signatures: Signatures with any matched content
         """
         searches_by_content = _index_searches_by_content(states)
-        test_case_boost = abs(self.search_cfg.BoostTestCaseHash)
         named = [len(set(signature.name_lexemes)) for signature in signatures.values() if signature.name_lexemes]
-        average_name_length = sum(named) / len(named) if named else 0.0
+        cache = SignatureScoreCache(sum(named) / len(named) if named else 0.0)
         scored: dict[int, dict[int, ScoredSignature]] = {state.position: {} for state in states}
         searches_by_contents: dict[tuple[int, ...], list[SearchState]] = {}
-        text_scores: dict[tuple[int, tuple[int, ...]], Optional[float]] = {}
-        name_scores: dict[tuple[int, tuple[str, ...]], float] = {}
         for signature in signatures.values():
             content_ids = signature.content_ids
             signature_searches = searches_by_contents.get(content_ids)
@@ -2122,22 +2158,9 @@ class PgDbAccess(DbAccess):
                 )
                 searches_by_contents[content_ids] = signature_searches
             for state in signature_searches:
-                text_key = (state.position, content_ids)
-                if text_key not in text_scores:
-                    text_scores[text_key] = self._score_contents(state, content_ids)
-                text_score = text_scores[text_key]
-                if text_score is None:
-                    continue
-                name_key = (state.position, signature.name_lexemes)
-                name_score = name_scores.get(name_key)
-                if name_score is None:
-                    name_score = self._score_name(state.search.name_query, signature.name_lexemes, average_name_length)
-                    name_scores[name_key] = name_score
-                score = text_score + name_score
-                test_case_hash = state.search.request_item.test_case_hash
-                if test_case_hash and signature.test_case_hash == test_case_hash:
-                    score += test_case_boost
-                scored[state.position][signature.signature_id] = ScoredSignature(signature.signature_id, score)
+                score = self._score_signature(state, signature, cache)
+                if score is not None:
+                    scored[state.position][signature.signature_id] = ScoredSignature(signature.signature_id, score)
         for state in states:
             state.signatures = sorted(scored[state.position].values(), key=lambda item: -item.score)
 

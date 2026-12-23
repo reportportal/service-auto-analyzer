@@ -38,6 +38,8 @@ from app.commons.model.test_item_index import LogData, TestItemIndexData
 
 LOGS_FOUND_EXCEPTIONS_FIELD = "logs.found_exceptions"
 
+LOGS_LOG_LEVEL_FIELD = "logs.log_level"
+
 POTENTIAL_STATUS_CODES_FIELD = "logs.potential_status_codes"
 
 ERROR_HASH_FIELD = "error_hash"
@@ -93,7 +95,7 @@ TEST_ITEM_FIELDS_BOOST_SCORES = [
 ITEM_LOG_SOURCE_FIELDS = [
     "logs.log_id",
     "logs.log_order",
-    "logs.log_level",
+    LOGS_LOG_LEVEL_FIELD,
     "logs.message",
     "logs.message_extended",
     "logs.message_without_params_extended",
@@ -136,7 +138,7 @@ INNER_HITS_SOURCE = [
     "logs.log_id",
     "logs.log_order",
     "logs.log_time",
-    "logs.log_level",
+    LOGS_LOG_LEVEL_FIELD,
     "logs.cluster_id",
     "logs.cluster_message",
     "logs.cluster_with_numbers",
@@ -903,7 +905,9 @@ def build_search_logs_query(search_req: SearchLogs, size: int, search_cfg: Searc
                                     "filter": [
                                         {
                                             "range": {
-                                                "logs.log_level": {"gte": search_req.analyzerConfig.minimumLogLevel}
+                                                LOGS_LOG_LEVEL_FIELD: {
+                                                    "gte": search_req.analyzerConfig.minimumLogLevel
+                                                }
                                             }
                                         }
                                     ],

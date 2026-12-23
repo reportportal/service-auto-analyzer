@@ -590,5 +590,6 @@ async def test_find_similar_items_for_training(
 
 
 async def test_find_similar_items_for_training_with_incorrect_model_type(db_access):
+    items = [(build_item("1"), "")]
     with pytest.raises(ValueError):
-        await db_access.find_similar_items_for_training(PROJECT_ID, ModelType.defect_type, [(build_item("1"), "")])
+        await db_access.find_similar_items_for_training(PROJECT_ID, ModelType.defect_type, items)

@@ -1046,12 +1046,8 @@ def calculate_text_similarity(base_text: Optional[str], other_texts: list[str]) 
 DEDUP_TOKEN = re.compile(r"\b\w+\b")
 """The token pattern of the vectorizer: a text without a token cannot be vectorized."""
 
-DEDUP_DENSE_LIMIT = 2_000
-"""Maximum number of texts all pairs of which are compared at once."""
-
-DEDUP_SAME_TEXT_THRESHOLD = 0.99
-"""Maximum threshold equal texts are taken as similar at without computing their similarity, which is 1.0 up to a
-rounding error."""
+DEDUP_BATCH_SIZE = 1000
+"""Number of texts compared with all the others at once: a batch takes `8 * DEDUP_BATCH_SIZE * len(texts)` bytes."""
 
 
 def find_last_unique_texts(threshold: float, texts: list[str]) -> list[int]:
@@ -1084,20 +1080,22 @@ def find_last_unique_texts(threshold: float, texts: list[str]) -> list[int]:
         raise ValueError("Input texts cannot be empty")
 
     count = len(texts)
-    # A single text or equal texts need no vectorizer: most Test Items have one or two error logs
-    if DEDUP_TOKEN.search(texts[0]) and (
-        count == 1 or (threshold <= DEDUP_SAME_TEXT_THRESHOLD and texts.count(texts[0]) == count)
-    ):
+    # A single text or equal texts need no vectorizer: equal texts are duplicates, most Test Items have one or two
+    # error logs
+    if DEDUP_TOKEN.search(texts[0]) and texts.count(texts[0]) == count:
         return [count - 1]
     matrix = __calculate_tfidf_matrix(texts, use_idf=True)
-    # One similarity matrix per call instead of one `cosine_similarity` call per text
-    similarity = cosine_similarity(matrix) if count <= DEDUP_DENSE_LIMIT else None
+    # Similarities of a batch of texts with all texts at once instead of one `cosine_similarity` call per text
+    batch_start = -1
+    similarity = np.empty((0, count))
     result: set[int] = set()
     for i in range(count - 1):
         if i in result:
             continue
-        row = similarity[i, i + 1 :] if similarity is not None else cosine_similarity(matrix[i], matrix[i + 1 :])[0]
-        hits = np.flatnonzero(row >= threshold)
+        if i >= batch_start + len(similarity):
+            batch_start = i
+            similarity = cosine_similarity(matrix[i : i + DEDUP_BATCH_SIZE], matrix)
+        hits = np.flatnonzero(similarity[i - batch_start, i + 1 :] >= threshold)
         result.add(i + 1 + int(hits[-1]) if len(hits) else i)
     result.add(count - 1)
     return sorted(result)

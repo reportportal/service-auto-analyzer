@@ -512,6 +512,8 @@ def test_find_last_unique_texts(test_texts, expected_result):
         (0.95, ["connection refused"], [0]),
         (1.0, ["connection refused"], [0]),
         (0.95, ["connection refused", "connection refused"], [1]),
+        # Equal texts are duplicates at any threshold
+        (1.0, ["connection refused", "connection refused", "connection refused"], [2]),
         (0.0, ["connection refused", "timeout expired"], [1]),
         (0.95, ["connection refused", "timeout expired"], [0, 1]),
         (0.95, ["connection refused", "timeout expired", "connection refused", "timeout expired"], [2, 3]),
@@ -527,11 +529,11 @@ def test_find_last_unique_texts_without_tokens(test_texts):
         text_processing.find_last_unique_texts(0.95, test_texts)
 
 
-def test_find_last_unique_texts_many_texts(monkeypatch):
+@pytest.mark.parametrize("batch_size", [1, 2, 3, 1000])
+def test_find_last_unique_texts_in_batches(monkeypatch, batch_size):
     texts = ["connection refused", "timeout expired", "connection refused", "disk is full", "timeout expired"]
-    expected = text_processing.find_last_unique_texts(0.95, texts)
-    monkeypatch.setattr(text_processing, "DEDUP_DENSE_LIMIT", 2)
-    assert text_processing.find_last_unique_texts(0.95, texts) == expected == [2, 3, 4]
+    monkeypatch.setattr(text_processing, "DEDUP_BATCH_SIZE", batch_size)
+    assert text_processing.find_last_unique_texts(0.95, texts) == [2, 3, 4]
 
 
 def test_detecting_messages():

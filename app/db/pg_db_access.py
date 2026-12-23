@@ -2918,6 +2918,31 @@ class PgDbAccess(DbAccess):
             )
         return [ClusterHit.model_validate(hit) for hit in found.values()]
 
+    async def _run_cluster_query_batch(
+        self,
+        indices: Sequence[int],
+        own: Optional[AsyncConnection],
+        queries: Sequence[Optional[ClusterQuery]],
+        merged: Sequence[bool],
+        results: list[list[ClusterHit]],
+    ) -> None:
+        """Run a share of the cluster queries of a batch on one connection.
+
+        :param indices: Indices of the queries to run
+        :param own: The connection of the batch, or None to open a new connection planned with the query values
+        :param queries: Queries of the logs of the batch
+        :param merged: Whether each log is a merged one
+        :param results: Hits of each query, filled in at the indices
+        """
+        if own is not None:
+            for index in indices:
+                results[index] = await self._run_cluster_query(own, queries[index], merged[index])
+            return
+        async with self._connect() as other:
+            await other.execute(text("SET LOCAL plan_cache_mode = force_custom_plan"))
+            for index in indices:
+                results[index] = await self._run_cluster_query(other, queries[index], merged[index])
+
     async def _run_cluster_queries(
         self, connection: AsyncConnection, queries: Sequence[Optional[ClusterQuery]], merged: Sequence[bool]
     ) -> list[list[ClusterHit]]:
@@ -2932,21 +2957,13 @@ class PgDbAccess(DbAccess):
         pending = [index for index, query in enumerate(queries) if query is not None]
         workers = min(pg_client.CLUSTER_CONNECTIONS, len(pending))
 
-        async def run(indices: Sequence[int], own: Optional[AsyncConnection]) -> None:
-            if own is not None:
-                for index in indices:
-                    results[index] = await self._run_cluster_query(own, queries[index], merged[index])
-                return
-            async with self._connect() as other:
-                await other.execute(text("SET LOCAL plan_cache_mode = force_custom_plan"))
-                for index in indices:
-                    results[index] = await self._run_cluster_query(other, queries[index], merged[index])
-
-        if workers <= 1:
-            await run(pending, connection)
-            return results
         shares = [pending[worker::workers] for worker in range(workers)]
-        await asyncio.gather(*(run(share, connection if worker == 0 else None) for worker, share in enumerate(shares)))
+        # A task group cancels the other shares if one fails, so none of them outlives the connection of the batch
+        async with asyncio.TaskGroup() as group:
+            for worker, share in enumerate(shares):
+                group.create_task(
+                    self._run_cluster_query_batch(share, connection if worker == 0 else None, queries, merged, results)
+                )
         return results
 
     async def find_cluster_candidates(

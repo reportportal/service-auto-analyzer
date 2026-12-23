@@ -42,9 +42,11 @@ APPLICATION_NAME = "rp-analyzer"
 # Settings of the analyzer's sessions: its statements are index lookups, JIT compilation only adds to their time
 SERVER_SETTINGS: dict[str, str] = {"application_name": APPLICATION_NAME, "jit": "off"}
 HEALTH_CHECK_TIMEOUT = 10
-POOL_SIZE = 4
-CLUSTER_CONNECTIONS = 4
-"""Number of connections the cluster queries of a batch run on at once, the pool keeps as many."""
+POOL_SIZE = 2
+"""Connections kept per process: the database is shared with ReportPortal's service-api, the analyzer must not
+take more connections than it needs."""
+CLUSTER_CONNECTIONS = POOL_SIZE
+"""Number of connections the cluster queries of a batch run on at once, no more than the pool keeps."""
 PREPARED_STATEMENT_CACHE_SIZE = 10
 """Prepared statements kept per connection. The server keeps a plan for each of them: with the default of 100 a
 server process grew to 170 MB of its own memory, with 10 it stays at 65 MB at the same speed."""

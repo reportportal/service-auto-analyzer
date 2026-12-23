@@ -1067,10 +1067,7 @@ def find_last_unique_texts(threshold: float, texts: list[str]) -> list[int]:
         preprocessed (e.g., using preprocess_text_for_similarity) before passing to this function
         for optimal results.
 
-    :return: A tuple containing:
-        - TfidfVectorizer: The vectorizer used (either the input vectorizer or newly created one).
-          This can be cached and reused in subsequent calls for better performance.
-        - list[int]: Sorted list of indices representing the last occurrence of each unique text
+    :return: list[int]: Sorted list of indices representing the last occurrence of each unique text
           group.
 
     :raises: ValueError in case of empty input text list, since it's not possible to initialize vectorizer in this

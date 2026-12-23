@@ -18,22 +18,15 @@ import string
 import urllib.parse
 from functools import lru_cache
 from typing import Iterable, Optional
-from urllib.parse import urlparse
 
 import nltk
+import numpy as np
 from nltk.stem import WordNetLemmatizer
 from scipy.sparse import csr_matrix
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 from app.commons.model.launch_objects import SimilarityResult
-
-try:
-    from app.commons import logging
-except ImportError:
-    import logging  # type: ignore
-
-logger = logging.getLogger("analyzerApp.utils.textProcessing")
 
 STOPWORDS = nltk.corpus.stopwords.words("english")
 STOPWORDS_ALL = set(STOPWORDS)
@@ -68,61 +61,95 @@ def remove_patterns(text: str, patterns: Iterable[re.Pattern]) -> str:
     return replace_patterns(text, [(p, "") for p in patterns])
 
 
-EU_DATE: str = r"\d+-\d+-\d+"
-EU_TIME: str = r"\d+:\d+:\d+(?:[.,]\d+)?"
-US_DATE: str = r"\d+/\d+/\d+"
-US_TIME: str = EU_TIME
-
-EU_DATETIME: str = rf"{EU_DATE}\s+{EU_TIME}"
-US_DATETIME: str = rf"{US_DATE}\s+{US_TIME}"
-
 DELIM: str = r"(?:\s*-\s*)|(?:\s*\|\s*)"
 
-DATETIME_PATTERNS: Iterable[re.Pattern] = [
-    re.compile(rf"^{EU_DATETIME}(?:{DELIM})?\s*"),
-    re.compile(rf"^{US_DATETIME}(?:{DELIM})?\s*"),
-    re.compile(rf"^{EU_TIME}(?:{DELIM})?\s*"),
-    re.compile(rf"^\[{EU_TIME}](?:{DELIM})?\s*"),
-    re.compile(rf"^\[{EU_DATETIME}](?:{DELIM})?\s*"),
-]
+DATETIME_TAG = "SPECIALDATETIME"
+TIME_ZONE: str = r"(?:\s?(?:Z|UTC|GMT|[+-]\d{2}:?\d{2}))?"
+FULL_TIME: str = rf"\d{{1,2}}:\d{{2}}:\d{{2}}(?:[.,]\d+)?{TIME_ZONE}"
+SHORT_TIME: str = rf"\d{{1,2}}:\d{{2}}(?::\d{{2}}(?:[.,]\d+)?)?{TIME_ZONE}"
+DATE_SEPARATOR: str = r"[-/.]"
+FULL_YEAR_DATE: str = (
+    rf"(?:\d{{4}}{DATE_SEPARATOR}\d{{1,2}}{DATE_SEPARATOR}\d{{1,2}}"
+    rf"|\d{{1,2}}{DATE_SEPARATOR}\d{{1,2}}{DATE_SEPARATOR}\d{{4}})"
+)
+SHORT_YEAR_DATE: str = rf"\d{{1,2}}{DATE_SEPARATOR}\d{{1,2}}{DATE_SEPARATOR}\d{{1,2}}"
+DATE_TIME_SEPARATOR: str = r"(?:T|[ \t]+)"
+# A date with a 4-digit year and an optional time, a date with a 2-digit year and a time with seconds, or a time with
+# seconds: a date without a 4-digit year can be a version, a time without seconds can be a ratio or a score
+DATETIME_PATTERN = re.compile(
+    rf"(?<![\w.:/-])(?:{FULL_YEAR_DATE}(?:{DATE_TIME_SEPARATOR}{SHORT_TIME})?"
+    rf"|(?:{SHORT_YEAR_DATE}{DATE_TIME_SEPARATOR})?{FULL_TIME})(?![\w:/-])"
+)
+# The tag of a date and time which starts a log line, with its brackets and delimiter: a log line prefix goes after it
+STARTING_DATETIME: str = rf"(?P<datetime>\[?{DATETIME_TAG}]?(?:{DELIM})?\s*)?"
 
 
-def remove_starting_datetime(text: str) -> str:
-    """Removes datetime at the beginning of the text."""
-    return remove_patterns(text, DATETIME_PATTERNS)
+def replace_datetimes(text: str) -> str:
+    """Replace all dates and times in the text with `DATETIME_TAG`.
+
+    Dates and times differ from run to run, so they are replaced with the tag as numbers are, and the texts of the
+    same failure stay the same.
+
+    :param text: The text
+    :return: The text with the tag instead of dates and times
+    """
+    return DATETIME_PATTERN.sub(DATETIME_TAG, text)
+
+
+def starting_pattern(prefix: str) -> re.Pattern:
+    """Compile a pattern of a log line prefix, which may go after the starting date and time tag.
+
+    :param prefix: The pattern of the prefix
+    :return: The compiled pattern
+    """
+    return re.compile(rf"^{STARTING_DATETIME}{prefix}")
+
+
+def remove_starting_patterns(text: str, patterns: Iterable[re.Pattern]) -> str:
+    """Remove log line prefixes from the beginning of the text, the starting date and time tag stays.
+
+    :param text: The text with dates and times replaced, see `replace_datetimes`
+    :param patterns: The patterns compiled with `starting_pattern`
+    :return: The text without the prefixes
+    """
+    result = text
+    for p in patterns:
+        result = p.sub(lambda match: f"{DATETIME_TAG} " if match.group("datetime") else "", result)
+    return result
 
 
 LOG_LEVEL: str = r"(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\s?"
 LOG_LEVEL_PATTERNS: Iterable[re.Pattern] = [
-    re.compile(rf"^{LOG_LEVEL}(?:{DELIM})?\s+"),
-    re.compile(rf"^\[{LOG_LEVEL}](?:{DELIM})?\s+"),
-    re.compile(rf"^\({LOG_LEVEL}\)(?:{DELIM})?\s+"),
+    starting_pattern(rf"{LOG_LEVEL}(?:{DELIM})?\s+"),
+    starting_pattern(rf"\[{LOG_LEVEL}](?:{DELIM})?\s+"),
+    starting_pattern(rf"\({LOG_LEVEL}\)(?:{DELIM})?\s+"),
 ]
 
 
 def remove_starting_log_level(text: str) -> str:
     """Removes log level at the beginning of the text."""
-    return remove_patterns(text, LOG_LEVEL_PATTERNS)
+    return remove_starting_patterns(text, LOG_LEVEL_PATTERNS)
 
 
 THREAD_ID_PATTERN: str = r"\d+\s+-+\s*"
 THREAD_ID_PATTERNS: Iterable[re.Pattern] = [
-    re.compile(rf"^{THREAD_ID_PATTERN}(?:{DELIM})?\s+"),
+    starting_pattern(rf"{THREAD_ID_PATTERN}(?:{DELIM})?\s+"),
 ]
 
 
 def remove_starting_thread_id(text: str) -> str:
     """Removes thread id at the beginning of the text."""
-    return remove_patterns(text, THREAD_ID_PATTERNS)
+    return remove_starting_patterns(text, THREAD_ID_PATTERNS)
 
 
-THREAD_NAME_PATTERN: str = r"\[[^\]]*]"
-THREAD_NAME_PATTERNS: Iterable[re.Pattern] = [re.compile(rf"^{THREAD_NAME_PATTERN}(?:{DELIM})?\s+")]
+# A thread name in brackets, which is not the bracketed date and time tag
+THREAD_NAME_PATTERN: str = rf"\[(?!{DATETIME_TAG}])[^\]]*]"
+THREAD_NAME_PATTERNS: Iterable[re.Pattern] = [starting_pattern(rf"{THREAD_NAME_PATTERN}(?:{DELIM})?\s+")]
 
 
 def remove_starting_thread_name(text: str) -> str:
     """Removes thread name at the beginning of the text."""
-    return remove_patterns(text, THREAD_NAME_PATTERNS)
+    return remove_starting_patterns(text, THREAD_NAME_PATTERNS)
 
 
 def filter_empty_lines(log_lines: list[str]) -> list[str]:
@@ -320,18 +347,23 @@ STATUS_CODES_PATTERNS = [
 ]
 
 
+def _get_matched_codes(match: re.Match[str]) -> list[str]:
+    """Get non-empty status codes captured by a status code pattern match.
+
+    :param match: The match of one of the status code patterns.
+    :return: Stripped captured codes, without empty ones.
+    """
+    codes = (code.strip() for code in match.groups() if code)
+    return [code for code in codes if code]
+
+
 def get_potential_status_codes(text: str) -> list[str]:
     potential_codes_list = []
     for line in text.split("\n"):
         for pattern in STATUS_CODES_PATTERNS:
             result = pattern.search(line)
-            if not result:
-                continue
-            for found_code in result.groups():
-                if found_code:
-                    strip_code = found_code.strip()
-                    if strip_code:
-                        potential_codes_list.append(strip_code)
+            if result:
+                potential_codes_list.extend(_get_matched_codes(result))
     return potential_codes_list
 
 
@@ -380,7 +412,7 @@ def prepare_message_for_clustering(
     if not message:
         return None
     potential_status_codes = get_unique_potential_status_codes(message)
-    message = remove_starting_datetime(message)
+    message = replace_datetimes(message)
     if clean_numbers:
         status_codes_replaced = {}
         for idx, code in enumerate(potential_status_codes):
@@ -724,34 +756,6 @@ def extract_urls(text: str) -> list[str]:
     return all_urls
 
 
-WINDOWS_PATHS = r"""
-        (?:^|\s|"|'|`)      # start of line, space, quote
-        [A-Za-z]:\\         # drive letter + back-slash
-        (?:[^:\\\r\n]+\\)*  # zero or more sub-dirs — NO colon allowed!
-        [^\s\\:\r\n]+       # final component: no space, back-slash or colon
-    """
-POSIX_PATHS = r"""
-        (?:^|\s|"|'|`)             # start of line, space, quote
-        /                          # leading slash
-        (?:                        # 0+ "segment/" blocks
-            (?:\\.|[^/\\\s\r\n])+ /  # seg may contain backslash-escapes
-        )*                         # 0+ segments
-        (?:\\.|[^/\\\s\r\n])+      # final segment
-    """
-PATH_REGEX = re.compile(rf"{WINDOWS_PATHS}|{POSIX_PATHS}", re.VERBOSE)
-
-
-def extract_paths(text_without_urls: str) -> list[str]:
-    all_unique = set()
-    all_paths = []
-    for param in PATH_REGEX.findall(text_without_urls):
-        path = param.strip()
-        if path and path not in all_unique:
-            all_unique.add(path)
-            all_paths.append(path)
-    return all_paths
-
-
 def extract_message_params(text: str) -> list[str]:
     all_unique = set()
     all_params = []
@@ -768,29 +772,6 @@ def extract_message_params(text: str) -> list[str]:
 def build_url(main_url: str, url_params: list) -> str:
     """Build url by concatenating url and url_params"""
     return main_url + "/" + "/".join(url_params)
-
-
-def remove_credentials_from_url(url: str) -> str:
-    parsed_url = urlparse(url)
-    new_netloc = re.sub("^[^:]+:[^@]*@", "", parsed_url.netloc)
-    if parsed_url.netloc == new_netloc:
-        return url
-    return url.replace(parsed_url.netloc, new_netloc)
-
-
-def enrich_found_exceptions(text):
-    unique_words = set()
-    new_words = []
-    for word in text.split(" "):
-        word_parts = word.split(".")
-        new_words.append(word)
-        unique_words.add(word)
-        for i in [2, 1]:
-            new_word_part = ".".join(word_parts[-i:])
-            if new_word_part not in unique_words:
-                new_words.append(new_word_part)
-                unique_words.add(new_word_part)
-    return " ".join(new_words)
 
 
 def transform_string_feature_range_into_list(text: str) -> list[int]:
@@ -900,6 +881,7 @@ READABLE_NUMBER = "[EXCLUDED NUMBER]"
 READABLE_UUID = "[EXCLUDED UUID]"
 READABLE_HEX = "[EXCLUDED HEX]"
 READABLE_TOKEN = "[EXCLUDED TOKEN]"
+READABLE_DATETIME = "[EXCLUDED DATETIME]"
 
 
 def replace_tokens_with_readable_text(text: str) -> str:
@@ -907,40 +889,8 @@ def replace_tokens_with_readable_text(text: str) -> str:
     updated_text = updated_text.replace(UUID_TAG, READABLE_UUID)
     updated_text = updated_text.replace(HEX_TAG, READABLE_HEX)
     updated_text = updated_text.replace(TOKEN_TAG, READABLE_TOKEN)
+    updated_text = updated_text.replace(DATETIME_TAG, READABLE_DATETIME)
     return updated_text
-
-
-URL_TAG = "SPECIALURL"
-
-
-def remove_urls(message: str, urls_list: list[str]) -> str:
-    """
-    Remove URLs from exception message.
-
-    Replace URLs with a special tag to normalize exception messages.
-
-    :param str message: Exception message to process
-    :param list[str] urls_list: List of URLs to be removed
-
-    :return: Exception message with URLs replaced by special tag
-    :rtype: str
-    """
-    result = message
-    if not message or not urls_list:
-        return result
-
-    # Sort URLs by length in descending order to avoid partial replacements
-    for url in sorted(urls_list, key=len, reverse=True):
-        result = result.replace(url, URL_TAG)
-        # Also try with URL-encoded version
-        # noinspection PyBroadException
-        try:
-            encoded_url = urllib.parse.quote(url)
-            if encoded_url != url:
-                result = result.replace(encoded_url, URL_TAG)
-        except Exception:
-            logger.warning("Failed to encode URL: %s", url)
-    return result
 
 
 SPECIAL_CHARACTERS_PATTERN = re.compile(r"[.:/\\{}()\[\]\"',\-+=!@#$%^&*<>?|~`;_]")
@@ -998,7 +948,7 @@ def preprocess_text_for_similarity_joined(text: str) -> str:
     return " ".join(preprocess_text_for_similarity(text))
 
 
-def __calculate_tfidf_matrix(all_texts: list[str], *, use_idf: bool = False) -> csr_matrix:
+def _calculate_tfidf_matrix(all_texts: list[str], *, use_idf: bool = False) -> csr_matrix:
     # Use TF-IDF vectorization and cosine similarity for efficient computation
     vectorizer = TfidfVectorizer(
         lowercase=False,  # Already lowercased in preprocessing
@@ -1014,11 +964,79 @@ def __calculate_tfidf_matrix(all_texts: list[str], *, use_idf: bool = False) -> 
     return tf_matrix
 
 
+class _BaseSimilarityMatrix:
+    """Cosine similarity of distinct non-empty preprocessed base texts against all distinct non-empty texts."""
+
+    _matrix: Optional[np.ndarray]
+    _base_rows: dict[str, int]
+    _columns: dict[str, int]
+
+    def __init__(self, processed_bases: list[str], processed_others: list[str]) -> None:
+        """Calculate the similarity matrix.
+
+        :param processed_bases: Preprocessed texts to compare from
+        :param processed_others: Preprocessed texts to compare against
+        """
+        # Only rows that need a real cosine computation go into the matrix.
+        self._columns = {}
+        for processed in processed_bases + processed_others:
+            if processed.strip() and processed not in self._columns:
+                self._columns[processed] = len(self._columns)
+
+        # Only base texts are compared, so the matrix has a row per distinct base text, not per every text: comparing
+        # other texts with each other would grow with the square of their number.
+        self._base_rows = {}
+        for processed in processed_bases:
+            if processed in self._columns and processed not in self._base_rows:
+                self._base_rows[processed] = len(self._base_rows)
+
+        self._matrix = None
+        if self._columns and self._base_rows:
+            tf_matrix = _calculate_tfidf_matrix(list(self._columns))
+            base_matrix = tf_matrix[[self._columns[processed] for processed in self._base_rows]]
+            self._matrix = cosine_similarity(base_matrix, tf_matrix)
+
+    def get_similarity(self, processed_base: str, processed_other: str) -> float:
+        """Get cosine similarity of two non-empty preprocessed texts.
+
+        :param processed_base: Preprocessed base text to compare from
+        :param processed_other: Preprocessed text to compare against
+        :return: The cosine similarity
+        """
+        assert self._matrix is not None
+        return float(self._matrix[self._base_rows[processed_base], self._columns[processed_other]])
+
+
+def _get_trivial_similarity(
+    base_text: str, other_text: str, processed_base: str, processed_other: str, base_valid: bool, other_valid: bool
+) -> Optional[SimilarityResult]:
+    """Get similarity of two texts if it does not need the similarity matrix.
+
+    :param base_text: Text to compare from
+    :param other_text: Text to compare against
+    :param processed_base: Preprocessed text to compare from
+    :param processed_other: Preprocessed text to compare against
+    :param base_valid: Whether the preprocessed text to compare from is not empty
+    :param other_valid: Whether the preprocessed text to compare against is not empty
+    :return: The similarity, or None if it should be read from the similarity matrix
+    """
+    if not base_valid and not other_valid:
+        both_empty = not base_text.strip() and not other_text.strip()
+        return SimilarityResult(
+            similarity=0.0 if both_empty else float(base_text == other_text), both_empty=both_empty
+        )
+    if not base_valid or not other_valid:
+        return SimilarityResult(similarity=0.0, both_empty=False)
+    if processed_base == processed_other:
+        return SimilarityResult(similarity=1.0, both_empty=False)
+    return None
+
+
 def calculate_text_similarity_batch(base_texts: list[str], other_texts: list[str]) -> list[list[SimilarityResult]]:
     """Calculate similarity of every base text against every other text, in one pass.
 
     A single term-frequency matrix is fitted for all texts rather than one per base text. That is
-    sound because `__calculate_tfidf_matrix` is used with ``use_idf=False``: each row is an
+    sound because `_calculate_tfidf_matrix` is used with ``use_idf=False``: each row is an
     L2-normalized term-count vector, so the cosine similarity of two rows does not depend on
     which other documents were in the fit - vocabulary contributed by other documents is zero in
     both rows of the pair.
@@ -1032,50 +1050,21 @@ def calculate_text_similarity_batch(base_texts: list[str], other_texts: list[str
 
     processed_bases = [preprocess_text_for_similarity_joined(text) for text in base_texts]
     processed_others = [preprocess_text_for_similarity_joined(text) for text in other_texts]
-
-    # Only rows that need a real cosine computation go into the matrix.
-    needs_matrix: dict[str, int] = {}
-    for processed in processed_bases + processed_others:
-        if processed.strip() and processed not in needs_matrix:
-            needs_matrix[processed] = len(needs_matrix)
-
-    # Only base texts are compared, so the matrix has a row per distinct base text, not per every text: comparing
-    # other texts with each other would grow with the square of their number.
-    base_rows: dict[str, int] = {}
-    for processed in processed_bases:
-        if processed in needs_matrix and processed not in base_rows:
-            base_rows[processed] = len(base_rows)
-
-    similarity_matrix = None
-    if needs_matrix and base_rows:
-        tf_matrix = __calculate_tfidf_matrix(list(needs_matrix))
-        base_matrix = tf_matrix[[needs_matrix[processed] for processed in base_rows]]
-        similarity_matrix = cosine_similarity(base_matrix, tf_matrix)
+    others_valid = [bool(processed.strip()) for processed in processed_others]
+    similarity_matrix = _BaseSimilarityMatrix(processed_bases, processed_others)
 
     all_results: list[list[SimilarityResult]] = []
-    for base_idx, processed_base_text in enumerate(processed_bases):
-        base_text = base_texts[base_idx]
-        base_text_is_valid = bool(processed_base_text.strip())
+    for base_text, processed_base in zip(base_texts, processed_bases):
+        base_valid = bool(processed_base.strip())
         row: list[SimilarityResult] = []
-        for other_idx, processed_other_text in enumerate(processed_others):
-            other_text = other_texts[other_idx]
-            processed_other_text_strip = processed_other_text.strip()
-            if not base_text_is_valid and not processed_other_text_strip:
-                base_both_empty = not base_text.strip() and not other_text.strip()
-                row.append(
-                    SimilarityResult(
-                        similarity=0.0 if base_both_empty else float(base_text == other_text),
-                        both_empty=base_both_empty,
-                    )
-                )
-            elif not base_text_is_valid or not processed_other_text_strip:
-                row.append(SimilarityResult(similarity=0.0, both_empty=False))
-            elif processed_base_text == processed_other_text:
-                row.append(SimilarityResult(similarity=1.0, both_empty=False))
-            else:
-                assert similarity_matrix is not None
-                value = similarity_matrix[base_rows[processed_base_text], needs_matrix[processed_other_text]]
-                row.append(SimilarityResult(similarity=float(value), both_empty=False))
+        for other_text, processed_other, other_valid in zip(other_texts, processed_others, others_valid):
+            result = _get_trivial_similarity(
+                base_text, other_text, processed_base, processed_other, base_valid, other_valid
+            )
+            if result is None:
+                similarity = similarity_matrix.get_similarity(processed_base, processed_other)
+                result = SimilarityResult(similarity=similarity, both_empty=False)
+            row.append(result)
         all_results.append(row)
     return all_results
 
@@ -1098,6 +1087,13 @@ def calculate_text_similarity(base_text: Optional[str], other_texts: list[str]) 
     return calculate_text_similarity_batch([base_text], other_texts)[0]
 
 
+DEDUP_TOKEN = re.compile(r"\b\w+\b")
+"""The token pattern of the vectorizer: a text without a token cannot be vectorized."""
+
+DEDUP_BATCH_SIZE = 1000
+"""Number of texts compared with all the others at once: a batch takes `8 * DEDUP_BATCH_SIZE * len(texts)` bytes."""
+
+
 def find_last_unique_texts(threshold: float, texts: list[str]) -> list[int]:
     """Find the last occurrence indices of unique texts using similarity-based deduplication.
 
@@ -1115,10 +1111,7 @@ def find_last_unique_texts(threshold: float, texts: list[str]) -> list[int]:
         preprocessed (e.g., using preprocess_text_for_similarity) before passing to this function
         for optimal results.
 
-    :return: A tuple containing:
-        - TfidfVectorizer: The vectorizer used (either the input vectorizer or newly created one).
-          This can be cached and reused in subsequent calls for better performance.
-        - list[int]: Sorted list of indices representing the last occurrence of each unique text
+    :return: list[int]: Sorted list of indices representing the last occurrence of each unique text
           group.
 
     :raises: ValueError in case of empty input text list, since it's not possible to initialize vectorizer in this
@@ -1127,20 +1120,25 @@ def find_last_unique_texts(threshold: float, texts: list[str]) -> list[int]:
     if not texts:
         raise ValueError("Input texts cannot be empty")
 
-    matrix = __calculate_tfidf_matrix(texts, use_idf=True)
-    result = set()
-    for i in range(len(texts) - 1):
+    count = len(texts)
+    # A single text or equal texts need no vectorizer: equal texts are duplicates, most Test Items have one or two
+    # error logs
+    if DEDUP_TOKEN.search(texts[0]) and texts.count(texts[0]) == count:
+        return [count - 1]
+    matrix = _calculate_tfidf_matrix(texts, use_idf=True)
+    # Similarities of a batch of texts with all texts at once instead of one `cosine_similarity` call per text
+    batch_start = -1
+    similarity = np.empty((0, count))
+    result: set[int] = set()
+    for i in range(count - 1):
         if i in result:
             continue
-        first_vector = matrix[i]
-        other_vectors = matrix[i + 1 :]
-        similarity_vector = cosine_similarity(first_vector, other_vectors)[0]
-        use_index = i
-        for si, s in enumerate(similarity_vector):
-            if s >= threshold:
-                use_index = i + 1 + si
-        result.add(use_index)
-    result.add(len(texts) - 1)
+        if i >= batch_start + len(similarity):
+            batch_start = i
+            similarity = cosine_similarity(matrix[i : i + DEDUP_BATCH_SIZE], matrix)
+        hits = np.flatnonzero(similarity[i - batch_start, i + 1 :] >= threshold)
+        result.add(i + 1 + int(hits[-1]) if len(hits) else i)
+    result.add(count - 1)
     return sorted(result)
 
 

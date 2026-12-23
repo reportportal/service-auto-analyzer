@@ -1,12 +1,11 @@
 from pathlib import Path
 from unittest import mock
 
-from opensearchpy import OpenSearch
-
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemHistoryData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
-from app.commons.os_client import OsClient, get_test_item_index_name
+from app.db.os_client import OsClient, get_test_item_index_name
+from app.db.os_db_access import OsDbAccess
 from app.ml.training.train_defect_type_model import DefectTypeModelTraining
 from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
 
@@ -27,7 +26,6 @@ def _make_log_data(log_id: str, log_order: int, message: str) -> LogData:
         message=message,
         message_for_clustering=message,
         message_lines=1,
-        message_words_number=2,
         message_extended=message,
         message_without_params_extended=message,
         message_without_params_and_brackets=message,
@@ -41,10 +39,8 @@ def _make_log_data(log_id: str, log_order: int, message: str) -> LogData:
         only_numbers="",
         potential_status_codes="",
         found_exceptions="",
-        found_exceptions_extended="",
         found_tests_and_methods="",
         urls="",
-        paths="",
         message_params="",
         whole_message=message,
     )
@@ -53,19 +49,19 @@ def _make_log_data(log_id: str, log_order: int, message: str) -> LogData:
 def _make_search_config():
     return DEFAULT_SEARCH_CONFIG.model_copy(
         update={
-            "GlobalDefectTypeModelFolder": str(MODEL_DIR / "defect_type_model_2026-09-29"),
+            "GlobalDefectTypeModelFolder": str(MODEL_DIR / "defect_type_model_2026-12-22"),
         }
     )
 
 
-def test_train_uses_os_client_issue_history_query() -> None:
+@mock.patch("app.ml.training.train_defect_type_model.MIN_LABEL_POSITIVES", new=1)
+async def test_train_uses_db_access_issue_history_query() -> None:
     search_cfg = _make_search_config()
-    object_saver = mock.Mock()
+    object_saver = mock.AsyncMock()
     object_saver.get_folder_objects.return_value = []
     model_chooser = ModelChooser(APP_CONFIG, search_cfg, object_saver=object_saver)
 
-    mocked_opensearch = mock.Mock(spec=OpenSearch)
-    mocked_opensearch.indices = mock.Mock()
+    mocked_opensearch = mock.AsyncMock()
     mocked_opensearch.indices.get.return_value = {}
     os_client = OsClient(APP_CONFIG, os_client=mocked_opensearch)
 
@@ -92,7 +88,6 @@ def test_train_uses_os_client_issue_history_query() -> None:
     test_item = TestItemIndexData(
         test_item_id="1001",
         test_item_name="login test",
-        unique_id="uid-1001",
         test_case_hash=321,
         launch_id="10",
         launch_name="launch",
@@ -103,24 +98,24 @@ def test_train_uses_os_client_issue_history_query() -> None:
         issue_history=history,
     )
 
-    def fake_scan(_client, query, **_kwargs):
+    async def fake_scan(_client, query, **_kwargs):
         # OpenSearch returns only the requested source fields
         source = test_item.model_dump()
         yield {"_index": "rp_123", "_id": "1001", "_source": {field: source[field] for field in query["_source"]}}
 
-    with mock.patch("opensearchpy.helpers.scan", side_effect=fake_scan) as scan_mock:
+    with mock.patch("opensearchpy.helpers.async_scan", new=mock.Mock(side_effect=fake_scan)) as scan_mock:
         training = DefectTypeModelTraining(
             APP_CONFIG,
             search_cfg,
             model_chooser=model_chooser,
-            os_client=os_client,
+            db_access=OsDbAccess(APP_CONFIG, search_cfg, os_client=os_client),
         )
         with mock.patch.object(
             DefectTypeModelTraining,
             "_train_several_times",
             return_value=([0.1], [0.1], True, 0.0),
         ) as train_mock:
-            data_size, _ = training.train(TrainInfo(model_type=ModelType.defect_type, project=123))
+            data_size, _ = await training.train(TrainInfo(model_type=ModelType.defect_type, project=123))
 
     # Each of 2 logs gives one positive "pb" entry and one history negative "ab" entry
     assert data_size == 4
@@ -130,7 +125,7 @@ def test_train_uses_os_client_issue_history_query() -> None:
     assert args[0] is mocked_opensearch
     expected_index = get_test_item_index_name(123, APP_CONFIG.esProjectIndexPrefix)
     assert kwargs["index"] == expected_index
-    mocked_opensearch.indices.get.assert_called_once_with(index=expected_index)
+    mocked_opensearch.indices.get.assert_awaited_once_with(index=expected_index)
 
     issue_history_query = kwargs["query"]
     assert issue_history_query["query"]["nested"]["path"] == "issue_history"

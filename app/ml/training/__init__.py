@@ -15,13 +15,15 @@
 """Common package for ML Model training code."""
 
 import dataclasses
+import os
 import random
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any, Generic, Optional, TypeVar
+from typing import Generic, Optional, TypeVar
 
 from app.commons import logging
 from app.commons.model.test_item_index import TestItemHistoryData
+from app.ml.models import MlModel
 from app.utils import utils
 from app.utils.utils import normalize_issue_type
 
@@ -37,12 +39,24 @@ DUE_PROPORTION = 0.2
 T = TypeVar("T")
 
 
+def get_model_folder_name(model: Optional[MlModel]) -> str:
+    """Get the folder name of a model for training statistics.
+
+    :param model: The model, custom or global
+    :return: The folder name, or an empty string if there is no model
+    """
+    if model is None:
+        return ""
+    return os.path.basename(model.path.strip("/").strip("\\"))
+
+
 @dataclass(frozen=True)
 class TrainingEntry(Generic[T]):
     data: T
     project_id: Optional[int]
     issue_type: str
     is_positive: bool
+    is_auto_analyzed: bool = False
 
 
 def select_history_negative_types(
@@ -81,19 +95,6 @@ def validate_proportions(labels: list[int]) -> tuple[bool, float]:
         LOGGER.debug("Train data has a bad proportion: %.3f", data_proportion)
         bad_data = True
     return bad_data, data_proportion
-
-
-def build_issue_history_query(chunk_number: int, fields_to_retrieve: list[str]) -> dict[str, Any]:
-    return {
-        "_source": fields_to_retrieve,
-        "size": chunk_number,
-        "query": {
-            "nested": {
-                "path": "issue_history",
-                "query": {"exists": {"field": "issue_history.issue_type"}},
-            }
-        },
-    }
 
 
 def balance_data(

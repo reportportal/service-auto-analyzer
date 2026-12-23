@@ -6,11 +6,12 @@ from app.commons.model.db import Hit
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import LogData, TestItemHistoryData, TestItemIndexData
 from app.commons.model_chooser import ModelChooser
-from app.commons.os_client import OsClient
-from app.commons.query_builder import get_log_inner_hits_name
+from app.db.os_client import OsClient
+from app.db.os_db_access import OsDbAccess
+from app.db.query_builder import get_log_inner_hits_name
 from app.ml.training.train_analysis_model import METRIC, AnalysisModelTraining
-from app.utils import utils
-from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG
+from app.utils import file_utils
+from test import APP_CONFIG, DEFAULT_SEARCH_CONFIG, async_iter
 
 
 def _make_log_data(log_id: str, log_order: int, message: str) -> LogData:
@@ -25,7 +26,6 @@ def _make_log_data(log_id: str, log_order: int, message: str) -> LogData:
         original_message=message,
         message=message,
         message_lines=1,
-        message_words_number=2,
         message_extended=message,
         message_without_params_extended=message,
         message_without_params_and_brackets=message,
@@ -39,10 +39,8 @@ def _make_log_data(log_id: str, log_order: int, message: str) -> LogData:
         only_numbers="",
         potential_status_codes="",
         found_exceptions="",
-        found_exceptions_extended="",
         found_tests_and_methods="",
         urls="",
-        paths="",
         message_params="",
         whole_message=message,
     )
@@ -62,20 +60,20 @@ def _make_similar_hit(test_item: TestItemIndexData, score: float) -> Hit[TestIte
 
 
 def _make_search_config():
-    model_settings = utils.read_json_file("res", "model_settings.json", to_json=True)
+    model_settings = file_utils.read_json_file("res", "model_settings.json", to_json=True)
     return DEFAULT_SEARCH_CONFIG.model_copy(
         update={
-            "BoostModelFolder": utils.strip_path(model_settings["BOOST_MODEL_FOLDER"]),
-            "SuggestBoostModelFolder": utils.strip_path(model_settings["SUGGEST_BOOST_MODEL_FOLDER"]),
-            "GlobalDefectTypeModelFolder": utils.strip_path(model_settings["GLOBAL_DEFECT_TYPE_MODEL_FOLDER"]),
+            "BoostModelFolder": file_utils.strip_path(model_settings["BOOST_MODEL_FOLDER"]),
+            "SuggestBoostModelFolder": file_utils.strip_path(model_settings["SUGGEST_BOOST_MODEL_FOLDER"]),
+            "GlobalDefectTypeModelFolder": file_utils.strip_path(model_settings["GLOBAL_DEFECT_TYPE_MODEL_FOLDER"]),
         }
     )
 
 
 @pytest.mark.parametrize("model_type", [ModelType.auto_analysis, ModelType.suggestion])
-def test_train_uses_os_client_and_issue_history(model_type: ModelType) -> None:
+async def test_train_uses_db_access_and_issue_history(model_type: ModelType) -> None:
     search_cfg = _make_search_config()
-    object_saver = mock.Mock()
+    object_saver = mock.AsyncMock()
     object_saver.get_folder_objects.return_value = []
     model_chooser = ModelChooser(APP_CONFIG, search_cfg, object_saver=object_saver)
 
@@ -105,7 +103,6 @@ def test_train_uses_os_client_and_issue_history(model_type: ModelType) -> None:
     request_item = TestItemIndexData(
         test_item_id="1001",
         test_item_name="login test",
-        unique_id="uid-1001",
         test_case_hash=321,
         launch_id="10",
         launch_name="launch",
@@ -122,7 +119,6 @@ def test_train_uses_os_client_and_issue_history(model_type: ModelType) -> None:
     candidate_pb = TestItemIndexData(
         test_item_id="2001",
         test_item_name="candidate pb",
-        unique_id="uid-2001",
         test_case_hash=321,
         launch_id="11",
         launch_name="launch",
@@ -143,7 +139,6 @@ def test_train_uses_os_client_and_issue_history(model_type: ModelType) -> None:
     candidate_ab = TestItemIndexData(
         test_item_id="2002",
         test_item_name="candidate ab",
-        unique_id="uid-2002",
         test_case_hash=321,
         launch_id="11",
         launch_name="launch",
@@ -164,7 +159,6 @@ def test_train_uses_os_client_and_issue_history(model_type: ModelType) -> None:
     candidate_si = TestItemIndexData(
         test_item_id="2003",
         test_item_name="candidate si",
-        unique_id="uid-2003",
         test_case_hash=321,
         launch_id="11",
         launch_name="launch",
@@ -194,17 +188,19 @@ def test_train_uses_os_client_and_issue_history(model_type: ModelType) -> None:
         _make_similar_hit(candidate_ab, 2.0),
         _make_similar_hit(candidate_si, 1.0),
     ]
-    os_client.search = mock.Mock(side_effect=lambda _p, _r: iter(project_hits))
-    os_client.msearch_grouped = mock.Mock(side_effect=lambda _p, queries: iter([similar_hits] * (len(queries) // 2)))
+    os_client.search = mock.Mock(side_effect=lambda _p, _r: async_iter(project_hits))
+    os_client.msearch_grouped = mock.Mock(
+        side_effect=lambda _p, bodies, _hit_type: async_iter([similar_hits] * (len(bodies) // 2))
+    )
 
     training = AnalysisModelTraining(
         APP_CONFIG,
         search_cfg,
         model_type,
         model_chooser,
-        os_client=os_client,
+        db_access=OsDbAccess(APP_CONFIG, search_cfg, os_client=os_client),
     )
-    training.namespace_finder.get_chosen_namespaces = mock.Mock(return_value={})
+    training.namespace_finder.get_chosen_namespaces = mock.AsyncMock(return_value={})
 
     with mock.patch.object(model_chooser, "choose_model", wraps=model_chooser.choose_model) as choose_model_mock:
         with mock.patch.object(
@@ -212,10 +208,16 @@ def test_train_uses_os_client_and_issue_history(model_type: ModelType) -> None:
             "_train_several_times",
             return_value=({METRIC: [0.1]}, {METRIC: [0.1]}, True, 0.0),
         ) as train_mock:
-            training.train(TrainInfo(model_type=model_type, project=123))
+            _, train_log_info = await training.train(TrainInfo(model_type=model_type, project=123))
 
-    choose_model_mock.assert_called_once_with(123, ModelType.defect_type)
-    training.namespace_finder.get_chosen_namespaces.assert_called_once_with(123)
+    # The baseline model to compare with, the global model to take features from, the defect type model to build
+    # features with
+    assert choose_model_mock.call_args_list == [
+        mock.call(123, model_type, custom_model_prob=1.0),
+        mock.call(123, model_type, custom_model_prob=0.0),
+        mock.call(123, ModelType.defect_type),
+    ]
+    training.namespace_finder.get_chosen_namespaces.assert_awaited_once_with(123)
     os_client.search.assert_called_once()
     assert os_client.search.call_args_list[0][0][0] == 123
     issue_history_query = os_client.search.call_args_list[0][0][1]
@@ -223,8 +225,9 @@ def test_train_uses_os_client_and_issue_history(model_type: ModelType) -> None:
 
     # One query per Test Item with issue history, all of them in one multi search
     os_client.msearch_grouped.assert_called_once()
-    project_id, queries = os_client.msearch_grouped.call_args_list[0][0]
+    project_id, queries, hit_type = os_client.msearch_grouped.call_args_list[0][0]
     assert project_id == 123
+    assert hit_type is None, "found Test Items should hold single logs in inner hits, the default type"
     assert len(queries) == 8, "multi search should have a header and a body for each of 4 Test Items"
     assert queries[0::2] == [{}] * 4
     item_query = queries[1]["query"]["function_score"]["query"]["bool"]
@@ -233,38 +236,25 @@ def test_train_uses_os_client_and_issue_history(model_type: ModelType) -> None:
     assert {"term": {"test_item_id": "1001"}} in item_query["must_not"]
 
     train_mock.assert_called_once()
-    _, train_data, labels = train_mock.call_args[0]
+    new_model, train_data, labels = train_mock.call_args[0]
+    # The project has no custom model, so the new model is compared with the global one and takes its features
+    baseline_model = train_mock.call_args.kwargs["baseline_model"]
+    assert baseline_model.is_custom is False
+    assert new_model.feature_ids == baseline_model.feature_ids
+    assert train_log_info[METRIC]["baseline_model"] == [model_chooser._global_models[model_type].path.split("/")[-1]]
     # Every Test Item gives one positive and two negative rows, one row per found Test Item
     assert len(labels) == 12
     assert sum(labels) == 4
     assert len(train_data) == 12
     for row in train_data:
-        assert len(row) == len(training.features)
+        assert len(row) == len(new_model.feature_ids)
         assert all(isinstance(value, float) and 0.0 <= value <= 1.0 for value in row)
-
-
-def test_unsupported_configured_features_are_excluded() -> None:
-    search_cfg = DEFAULT_SEARCH_CONFIG.model_copy(
-        update={"SuggestBoostModelFeatures": "40-45", "SuggestBoostModelMonotonousFeatures": "40,43,44"}
-    )
-    training = AnalysisModelTraining(
-        APP_CONFIG,
-        search_cfg,
-        ModelType.suggestion,
-        ModelChooser(APP_CONFIG, search_cfg, object_saver=mock.Mock()),
-        os_client=mock.Mock(),
-    )
-
-    assert training.baseline_model is None
-    assert training.features == [40, 41, 42]
-    assert training.monotonous_features == [40]
 
 
 def _make_item(test_item_id: str, issue_type: str, message: str) -> TestItemIndexData:
     return TestItemIndexData(
         test_item_id=test_item_id,
         test_item_name=f"item {test_item_id}",
-        unique_id=f"uid-{test_item_id}",
         test_case_hash=int(test_item_id),
         launch_id="10",
         launch_name="launch",
@@ -281,15 +271,19 @@ def _get_query_excluded_issue_type(query: dict) -> str:
     return next((clause["term"]["issue_type"] for clause in must_not if "issue_type" in clause.get("term", {})), "")
 
 
-def test_similar_items_are_searched_in_batches_with_second_round_for_negatives() -> None:
+async def test_similar_items_are_searched_in_batches_with_second_round_for_negatives() -> None:
     """First searches of all request Test Items go in batches, then the searches for negative cases, in batches too."""
     search_cfg = _make_search_config().model_copy(update={"AnalysisQueryBatchSize": 2})
-    object_saver = mock.Mock()
+    object_saver = mock.AsyncMock()
     object_saver.get_folder_objects.return_value = []
     model_chooser = ModelChooser(APP_CONFIG, search_cfg, object_saver=object_saver)
     os_client = OsClient(APP_CONFIG, os_client=mock.Mock())
     training = AnalysisModelTraining(
-        APP_CONFIG, search_cfg, ModelType.auto_analysis, model_chooser, os_client=os_client
+        APP_CONFIG,
+        search_cfg,
+        ModelType.auto_analysis,
+        model_chooser,
+        db_access=OsDbAccess(APP_CONFIG, search_cfg, os_client=os_client),
     )
 
     # Item 1 finds only Test Items of its own issue type, item 2 finds mixed ones, item 3 finds nothing
@@ -309,7 +303,7 @@ def test_similar_items_are_searched_in_batches_with_second_round_for_negatives()
         "3": [_make_similar_hit(_make_item("31", "pb001", "network is unreachable"), 1.0)],
     }
 
-    def respond(_project_id, body):
+    def respond(_project_id, body, _hit_type):
         groups = []
         for query in body[1::2]:
             must_not = query["query"]["function_score"]["query"]["bool"]["must_not"]
@@ -319,11 +313,11 @@ def test_similar_items_are_searched_in_batches_with_second_round_for_negatives()
             groups.append(
                 negative_hits[request_id] if _get_query_excluded_issue_type(query) else first_round[request_id]
             )
-        return iter(groups)
+        return async_iter(groups)
 
     os_client.msearch_grouped = mock.Mock(side_effect=respond)
 
-    results = training._collect_similar_hits(123, requests)
+    results = await training._collect_similar_hits(123, requests)
 
     # 3 first searches in batches of 2, then 2 searches for negatives in one batch
     calls = os_client.msearch_grouped.call_args_list

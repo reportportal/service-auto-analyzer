@@ -13,7 +13,7 @@
 #  limitations under the License.
 
 from typing import Optional
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -21,7 +21,7 @@ from app.commons.model.db import Hit
 from app.commons.model.launch_objects import RelevantItem
 from app.commons.model.ml import ModelType
 from app.commons.model.test_item_index import LogData, TestItemIndexData
-from app.commons.query_builder import get_log_inner_hits_name
+from app.db.query_builder import get_log_inner_hits_name
 from app.ml.boosting_featurizer import BoostingFeaturizer
 from app.ml.predictor import (
     PREDICTION_CLASSES,
@@ -300,7 +300,7 @@ class TestAutoAnalysisPredictor:
 
     def create_mock_dependencies(self):
         """Create mock dependencies for AutoAnalysisPredictor."""
-        mock_model_chooser = Mock()
+        mock_model_chooser = AsyncMock()
         mock_boosting_decision_maker = Mock()
         mock_defect_type_model = Mock()
         mock_defect_type_model.get_model_info.return_value = ["defect_type_model"]
@@ -322,13 +322,13 @@ class TestAutoAnalysisPredictor:
             "hash_source": "test_hash",
         }
 
-    def test_predictor_instantiation_with_defaults(self):
+    async def test_predictor_instantiation_with_defaults(self):
         """Test AutoAnalysisPredictor instantiation with default parameters."""
         deps = self.create_mock_dependencies()
         del deps["custom_model_prob"]
         del deps["hash_source"]
 
-        predictor = AutoAnalysisPredictor(**deps)
+        predictor = await AutoAnalysisPredictor.create(**deps)
 
         assert predictor.boosting_config == {"test": "config"}
         deps["model_chooser"].choose_model.assert_any_call(
@@ -336,10 +336,10 @@ class TestAutoAnalysisPredictor:
         )
         deps["model_chooser"].choose_model.assert_any_call(123, ModelType.defect_type, custom_model_prob=0.0)
 
-    def test_predictor_instantiation_with_kwargs(self):
+    async def test_predictor_instantiation_with_kwargs(self):
         """Test AutoAnalysisPredictor instantiation with keyword arguments."""
         deps = self.create_mock_dependencies()
-        predictor = AutoAnalysisPredictor(**deps)
+        predictor = await AutoAnalysisPredictor.create(**deps)
 
         assert predictor.boosting_config == {"test": "config"}
         deps["model_chooser"].choose_model.assert_any_call(
@@ -351,28 +351,23 @@ class TestAutoAnalysisPredictor:
         assert "auto_analysis" in PREDICTION_CLASSES
         assert PREDICTION_CLASSES["auto_analysis"] == AutoAnalysisPredictor
 
-    def test_model_type_property(self):
-        """Test that model_type property returns correct value."""
-        predictor = AutoAnalysisPredictor(**self.create_mock_dependencies())
-        assert predictor.model_type == ModelType.auto_analysis
-
-    def test_create_featurizer(self):
+    async def test_create_featurizer(self):
         """Test create_featurizer method."""
-        predictor = AutoAnalysisPredictor(**self.create_mock_dependencies())
+        predictor = await AutoAnalysisPredictor.create(**self.create_mock_dependencies())
         featurizer = predictor.create_featurizer((build_request_item(["test"]), []))
         assert type(featurizer) is BoostingFeaturizer
 
-    def test_predict_with_no_hits(self):
+    async def test_predict_with_no_hits(self):
         """Test predict method when search results have no hits."""
-        predictor = AutoAnalysisPredictor(**self.create_mock_dependencies())
+        predictor = await AutoAnalysisPredictor.create(**self.create_mock_dependencies())
         result = predictor.predict((build_request_item(["Some message"]), []))
         assert result == []
         predictor.boosting_decision_maker.predict.assert_not_called()
 
-    def test_predict_with_real_featurizer(self):
+    async def test_predict_with_real_featurizer(self):
         """Test that one prediction is made per issue type, by its top found Test Item."""
         deps = self.create_mock_dependencies()
-        predictor = AutoAnalysisPredictor(**deps)
+        predictor = await AutoAnalysisPredictor.create(**deps)
         predictor.boosting_decision_maker.predict = Mock(return_value=([1, 0], [[0.2, 0.8], [0.7, 0.3]]))
         request_item = build_request_item(["Error message"])
         hits = [
@@ -391,11 +386,10 @@ class TestAutoAnalysisPredictor:
         assert [result.data.mrHit.source.test_item_id for result in results] == ["456", "789"]
         assert [result.label for result in results] == [1, 0]
         assert [result.original_position for result in results] == [0, 1]
-        assert [result.data.mrHit.normalized_score for result in results] == [1.0, pytest.approx(0.5 / 0.95)]
 
-    def test_predict_result_structure(self):
+    async def test_predict_result_structure(self):
         """Test that PredictionResult objects have correct structure."""
-        predictor = AutoAnalysisPredictor(**self.create_mock_dependencies())
+        predictor = await AutoAnalysisPredictor.create(**self.create_mock_dependencies())
         request_item, hits = create_test_search_results()
 
         mock_featurizer = Mock()
@@ -410,16 +404,16 @@ class TestAutoAnalysisPredictor:
             results[0], "456", [0, 2, 43], [0.1, 0.2, 0.3], ["auto_analysis_model", "featurizer_info"]
         )
 
-    def test_predict_probability_format(self):
+    async def test_predict_probability_format(self):
         """Test that probability format is correct."""
-        predictor = AutoAnalysisPredictor(**self.create_mock_dependencies())
+        predictor = await AutoAnalysisPredictor.create(**self.create_mock_dependencies())
         results = predictor.predict(create_test_search_results())
         assert len(results) == 1
         assert results[0].probability == [0.2, 0.8]
 
-    def test_predict_multiple_predictions(self):
+    async def test_predict_multiple_predictions(self):
         """Test predict method with multiple predictions."""
-        predictor = AutoAnalysisPredictor(**self.create_mock_dependencies())
+        predictor = await AutoAnalysisPredictor.create(**self.create_mock_dependencies())
         predictor.boosting_decision_maker.predict = Mock(return_value=([1, 0], [[0.2, 0.8], [0.7, 0.3]]))
         request_item = build_request_item(["Error message"])
         hits = [build_hit("456", {0: "Error message"}), build_hit("789", {0: "Another error"})]
@@ -444,7 +438,7 @@ class TestSuggestionPredictor:
 
     def create_mock_dependencies(self):
         """Create mock dependencies for SuggestionPredictor."""
-        mock_model_chooser = Mock()
+        mock_model_chooser = AsyncMock()
         mock_boosting_decision_maker = Mock()
         mock_defect_type_model = Mock()
         mock_defect_type_model.get_model_info.return_value = ["defect_type_model"]
@@ -466,13 +460,13 @@ class TestSuggestionPredictor:
             "hash_source": "suggestion_hash",
         }
 
-    def test_predictor_instantiation_with_defaults(self):
+    async def test_predictor_instantiation_with_defaults(self):
         """Test SuggestionPredictor instantiation with default parameters."""
         deps = self.create_mock_dependencies()
         del deps["custom_model_prob"]
         del deps["hash_source"]
 
-        predictor = SuggestionPredictor(**deps)
+        predictor = await SuggestionPredictor.create(**deps)
 
         assert predictor.boosting_config == {"suggestion": "config"}
         deps["model_chooser"].choose_model.assert_any_call(
@@ -480,10 +474,10 @@ class TestSuggestionPredictor:
         )
         deps["model_chooser"].choose_model.assert_any_call(123, ModelType.defect_type, custom_model_prob=0.0)
 
-    def test_predictor_instantiation_with_kwargs(self):
+    async def test_predictor_instantiation_with_kwargs(self):
         """Test SuggestionPredictor instantiation with keyword arguments."""
         deps = self.create_mock_dependencies()
-        predictor = SuggestionPredictor(**deps)
+        predictor = await SuggestionPredictor.create(**deps)
 
         assert predictor.boosting_config == {"suggestion": "config"}
         deps["model_chooser"].choose_model.assert_any_call(
@@ -495,27 +489,22 @@ class TestSuggestionPredictor:
         assert "suggestion" in PREDICTION_CLASSES
         assert PREDICTION_CLASSES["suggestion"] == SuggestionPredictor
 
-    def test_model_type_property(self):
-        """Test that model_type property returns correct value."""
-        predictor = SuggestionPredictor(**self.create_mock_dependencies())
-        assert predictor.model_type == ModelType.suggestion
-
-    def test_create_featurizer(self):
+    async def test_create_featurizer(self):
         """Test create_featurizer method."""
-        predictor = SuggestionPredictor(**self.create_mock_dependencies())
+        predictor = await SuggestionPredictor.create(**self.create_mock_dependencies())
         featurizer = predictor.create_featurizer((build_request_item(["test"]), []))
         assert isinstance(featurizer, SuggestBoostingFeaturizer)
 
-    def test_predict_with_no_hits(self):
+    async def test_predict_with_no_hits(self):
         """Test predict method when search results have no hits."""
-        predictor = SuggestionPredictor(**self.create_mock_dependencies())
+        predictor = await SuggestionPredictor.create(**self.create_mock_dependencies())
         result = predictor.predict((build_request_item(["Some message"]), []))
         assert result == []
         predictor.boosting_decision_maker.predict.assert_not_called()
 
-    def test_predict_result_structure(self):
+    async def test_predict_result_structure(self):
         """Test that PredictionResult objects have correct structure."""
-        predictor = SuggestionPredictor(**self.create_mock_dependencies())
+        predictor = await SuggestionPredictor.create(**self.create_mock_dependencies())
         request_item, hits = create_test_search_results(message="Suggestion message", test_item_id="789")
 
         mock_featurizer = Mock()
@@ -530,16 +519,16 @@ class TestSuggestionPredictor:
             results[0], "789", [0, 2, 43], [0.4, 0.5, 0.6], ["suggestion_model", "suggestion_featurizer_info"]
         )
 
-    def test_predict_probability_format(self):
+    async def test_predict_probability_format(self):
         """Test that probability format is correct."""
-        predictor = SuggestionPredictor(**self.create_mock_dependencies())
+        predictor = await SuggestionPredictor.create(**self.create_mock_dependencies())
         results = predictor.predict(create_test_search_results(message="Suggestion message", test_item_id="789"))
         assert len(results) == 1
         assert results[0].probability == [0.3, 0.7]
 
-    def test_predict_multiple_predictions(self):
+    async def test_predict_multiple_predictions(self):
         """Test predict method with multiple predictions."""
-        predictor = SuggestionPredictor(**self.create_mock_dependencies())
+        predictor = await SuggestionPredictor.create(**self.create_mock_dependencies())
         predictor.boosting_decision_maker.predict = Mock(return_value=([0, 1], [[0.6, 0.4], [0.1, 0.9]]))
         request_item = build_request_item(["Suggestion message"])
         hits = [build_hit("789", {0: "Suggestion message"}), build_hit("101", {0: "Other message"})]

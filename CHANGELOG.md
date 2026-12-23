@@ -1,6 +1,50 @@
 # Changelog
 
 ## [Unreleased]
+### Added
+- Test Items are indexed with an `error_hash` field, a stateless identity of the failure built from exception messages, exceptions and status codes; the field is added to existing indices automatically, by @HardNorth
+- `ANALYZER_HASH_MATCH_SAME_TEST` config parameter to analyze a Test Item by the latest runs of the same test case failed with the same error before Gradient Boosting, disabled by default, by @HardNorth
+- `ANALYZER_HASH_MATCH_ANY_TEST` config parameter to analyze a Test Item by the latest Test Items of any test case failed with the same error, if they all agree, disabled by default, by @HardNorth
+- Requests of different projects are processed in parallel by a pool of worker processes, while requests of one project are still processed one at a time, in publish order, by @HardNorth
+- `ANALYZER_WORKERS`, `ANALYZER_TRAIN_WORKERS`, `ANALYZER_MAX_QUEUED_TASKS` and `ANALYZER_MAX_QUEUED_BYTES` config parameters, by @HardNorth
+- `ANALYZER_WORKERS=0` or `ANALYZER_TRAIN_WORKERS=0` stops consuming the queue, so two instances can split the `all` and `train` queues between them, by @HardNorth
+- `DATASTORE_PATH` config parameter for the `filesystem` datastore type, the same as in other ReportPortal services, by @HardNorth
+- PostgreSQL storage of indexed Test Items as an alternative to OpenSearch, switched with the `RP_DB_TYPE` config parameter and configured with the same `RP_DB_HOST`, `RP_DB_PORT`, `RP_DB_USER`, `RP_DB_PASS` and `RP_DB_NAME` parameters as ReportPortal API service: the analyzer creates its own schema (`RP_DB_SCHEMA`, `analyzer` by default) with tables shared by all projects, and searches them with PostgreSQL full-text search, by @HardNorth
+- `ES_BOOST_MA` defaults to `0.5` with PostgreSQL: PostgreSQL adds the boost as it is to a log text score which differs by at most `0.8` between matching logs, so a larger boost lets manually analyzed Test Items of other tests push out textually closer auto-analyzed ones; it only breaks ties between equal texts, by @HardNorth
+### Changed
+- PostgreSQL storage is faster and takes less server memory: new Test Items are indexed without the search for replaced rows, rows are inserted with one cached statement, cluster queries are built once per shape and run on several connections, searches skip transaction round trips, and a connection keeps 10 prepared statements instead of 100, by @DzmitryHumianiuk
+- Similar logs of a Test Item are dropped with one similarity matrix instead of a comparison per log, and without a vectorizer for a single or repeated log, by @DzmitryHumianiuk
+- Auto-analysis runs as a chain of handlers, each of which analyzes the Test Items it can and passes the rest on, by @HardNorth
+- AMQP message processing moved to an asyncio coordinator on `aio-pika`: a hung task restarts only the worker which runs it, by @HardNorth
+- `index`, `analyze` and `namespace_finder` requests with launches of several projects are split and processed per project, by @HardNorth
+- Health check endpoint moved to `aiohttp`, it reports workers, queued requests and memory budget, and checks the database, OpenSearch or PostgreSQL, in the background, by @HardNorth
+- The service handles `SIGTERM` and shuts down gracefully, by @HardNorth
+- Services return replies, which the coordinator publishes: workers don't connect to RabbitMQ, so they don't lose idle connections and don't re-declare exchanges, by @HardNorth
+- The analyzer doesn't declare the `analyzer-reply` exchange before publishing analysis results: ReportPortal owns it, and the declaration with other settings was rejected by the broker, by @HardNorth
+- Matched logs of a found Test Item, including the request and relevant logs of a suggestion, are chosen by a log match score calculated by the analyzer instead of the OpenSearch score: it favors long matching logs over equal short ones and tolerates reworded messages, by @HardNorth
+- `esScore` of a suggestion is the sum of log match scores of all pairs of request and found logs, multiplied by 100 and rounded down, instead of the OpenSearch score: the analyzer doesn't read search engine scores anymore, by @HardNorth
+- Log fields which are read, but never searched, are not indexed in new indices: they are only stored, which makes indices smaller and indexing faster; `logs.message` and `logs.detected_message_extended` are among them since searches use the same fields for Auto-analysis and suggestions, and the search of similar "To Investigate" logs doesn't score them, by @HardNorth
+- Database and object storage access is asynchronous: every worker process runs one event loop for its whole life and still processes one request at a time; OpenSearch is accessed with `AsyncOpenSearch`, PostgreSQL with `asyncpg` driver, OpenDAL datastore types with its async operator, by @HardNorth
+- `s3` datastore type uses `aiobotocore` client instead of `boto3`, by @HardNorth
+- Auto-analysis predicts a batch of request Test Items while the next batch is searched, which makes analysis ~5–8% faster, by @HardNorth
+- `ES_TURN_OFF_SSL_VERIFICATION` config parameter turns off SSL certificates verification of the `aiohttp` based OpenSearch client, instead of switching the connection class, by @HardNorth
+- Dates and times anywhere in a log, the starting one too, are replaced with a tag, as numbers are, instead of removing only the one which starts the log: logs which differ only in them are the same for search and clustering, cluster messages show them as `[EXCLUDED DATETIME]`, by @HardNorth
+- Suggestions search by the same log fields as Auto-analysis: `detected_message_without_params_extended` with all log lines, instead of `detected_message_extended`, and `message_extended` otherwise; Auto-analysis searches by `message_extended` instead of `message` when the number of log lines is limited. Logs which differ only in numbers are the same for both searches, by @HardNorth
+### Deprecated
+- `minio` datastore type, use `s3` instead: `minio` is the `s3` type with the defaults of the MinIO container, by @HardNorth
+- `FILESYSTEM_DEFAULT_PATH` config parameter, use `DATASTORE_PATH` instead: it's used only if `DATASTORE_PATH` is not set. A deployment which sets a shared `DATASTORE_PATH` together with `FILESYSTEM_DEFAULT_PATH` for the analyzer must set the analyzer's `DATASTORE_PATH` to the old `FILESYSTEM_DEFAULT_PATH` value, otherwise the analyzer doesn't see the data it saved before, by @HardNorth
+### Removed
+- `flask`, `flask-cors` and `Flask-WTF` dependencies, by @HardNorth
+- `minio` and `boto3` dependencies, the MinIO client: `minio` datastore type is served by the `s3` client, by @HardNorth
+- Unused `unique_id`, `logs.message_words_number`, `logs.found_exceptions_extended`, `logs.paths`, `logs.message_lines` and `logs.message_for_clustering` fields are not stored in indices anymore, by @HardNorth
+### Fixed
+- Custom model probability chooses the custom model for the exact share of projects: `0.0` for none of them, `0.5` for a half, previously one percent more, by @HardNorth
+- Model info of analysis results of global models includes the model folder, as of custom models, by @HardNorth
+- Model trainings compare the new model with the custom model of the project, if it has one, instead of always with the global model; defect type model training keeps the labels of the custom model the new one doesn't improve, by @HardNorth
+- With `DISABLE_TRAIN=true` the `train` queue had no consumer and could grow forever, now its messages are discarded, by @HardNorth
+- `namespace_finder` requests with launches of several projects saved namespaces of all of them under the last project, by @HardNorth
+- Deprecated `ANALYZER_BINSTORE_TYPE` config parameter was ignored, now it's used if `DATASTORE_TYPE` is not set, by @HardNorth
+
 ## [6.0.2]
 ### Fixed
 - AMQP connection errors in some rare cases, by @HardNorth

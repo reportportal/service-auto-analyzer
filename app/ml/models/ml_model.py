@@ -13,9 +13,9 @@
 #  limitations under the License.
 
 from abc import ABCMeta, abstractmethod
-from typing import Any, Iterable
+from typing import Any, Iterable, Optional
 
-from app.commons.object_saving.object_saver import ObjectSaver
+from app.storage.object_saver import ObjectSaver
 
 
 class MlModel(metaclass=ABCMeta):
@@ -23,37 +23,46 @@ class MlModel(metaclass=ABCMeta):
 
     tags: list[str]
     object_saver: ObjectSaver
+    path: str
 
-    def __init__(self, object_saver: ObjectSaver, tags: str) -> None:
+    def __init__(self, object_saver: ObjectSaver, tags: str, *, path: Optional[str] = None) -> None:
+        """Create the model.
+
+        :param object_saver: Storage of the model files
+        :param tags: Comma-separated tags of the model
+        :param path: Folder of the model, the path of the storage by default; storages of global models hold their
+            folder in the configuration, so pass it for them
+        """
         self.tags = [tag.strip() for tag in tags.split(",")]
         self.object_saver = object_saver
+        self.path = object_saver.path if path is None else path
 
-    def _load_models(self, model_files: list[str]) -> list[Any]:
+    async def _load_models(self, model_files: list[str]) -> list[Any]:
         result = []
         for file in model_files:
-            model = self.object_saver.get_project_object(file, using_json=False)
+            model = await self.object_saver.get_project_object(file, using_json=False)
             if model is None:
                 raise ValueError(f'Unable to load model "{file}".')
             result.append(model)
         return result
 
-    def _save_models(self, data: dict[str, Any] | Iterable[tuple[str, Any]]) -> None:
+    async def _save_models(self, data: dict[str, Any] | Iterable[tuple[str, Any]]) -> None:
         for file_name, object_to_save in dict(data).items():
-            self.object_saver.put_project_object(object_to_save, file_name, using_json=False)
+            await self.object_saver.put_project_object(object_to_save, file_name, using_json=False)
 
     def get_model_info(self) -> list[str]:
-        folder_name = self.object_saver.path.strip("/").strip("\\").strip()
+        folder_name = self.path.strip("/").strip("\\").strip()
         tags = self.tags
         if folder_name:
             tags = [folder_name] + self.tags
         return tags
 
     @abstractmethod
-    def load_model(self) -> None:
+    async def load_model(self) -> None:
         raise NotImplementedError('"load_model" method is not implemented!')
 
     @abstractmethod
-    def save_model(self) -> None:
+    async def save_model(self) -> None:
         raise NotImplementedError('"save_model" method is not implemented!')
 
     @property

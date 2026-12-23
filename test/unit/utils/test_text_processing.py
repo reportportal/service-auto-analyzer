@@ -16,13 +16,13 @@ import json
 
 import pytest
 
-from app.utils import log_preparation, text_processing, utils
+from app.utils import file_utils, log_preparation, text_processing
 from test import get_fixture, read_file, read_file_lines
 
 
 def test_delete_empty_lines():
-    log = utils.read_file("test_res/test_logs", "reportportal-api.txt")
-    expected = utils.read_file("test_res/test_logs", "reportportal-api-no-empty-lines.txt")
+    log = file_utils.read_file("test_res/test_logs", "reportportal-api.txt")
+    expected = file_utils.read_file("test_res/test_logs", "reportportal-api-no-empty-lines.txt")
 
     assert text_processing.delete_empty_lines(log) == expected.rstrip("\n")
 
@@ -65,11 +65,75 @@ def test_calculate_line_number_default_min_line_length():
     assert text_processing.calculate_line_number("\n1\n2\n3", text_processing.LINE_LENGTH) == 1
 
 
-def test_remove_starting_datetime():
+def test_replace_datetimes_in_log_lines():
     log = read_file_lines("test_res/test_logs", "log_line_timestamps.txt")
-    expected_log = read_file_lines("test_res/test_logs", "log_line_no_timestamp.txt")
+    expected_log = read_file_lines("test_res/test_logs", "log_line_datetimes_replaced.txt")
     for i, line in enumerate(log):
-        assert text_processing.remove_starting_datetime(line) == expected_log[i]
+        assert text_processing.replace_datetimes(line) == expected_log[i]
+
+
+@pytest.mark.parametrize(
+    "text, expected_text",
+    [
+        ("job_start_time: 2026-11-10 02:56:25.151538+00:00", "job_start_time: SPECIALDATETIME"),
+        ("job_start_date: 2026-11-10", "job_start_date: SPECIALDATETIME"),
+        ("started at 2026-11-10T02:56:25Z, done", "started at SPECIALDATETIME, done"),
+        ("started at 2026-11-10T02:56:25.123+0300 done", "started at SPECIALDATETIME done"),
+        ("on 2026-11-10 02:56 UTC", "on SPECIALDATETIME"),
+        (
+            "dates 10/11/2026 and 2026/11/10 and 10.11.2026",
+            "dates SPECIALDATETIME and SPECIALDATETIME and SPECIALDATETIME",
+        ),
+        ("error [2026-11-10 02:56:25] failed", "error [SPECIALDATETIME] failed"),
+        ("took 00:00:05.123", "took SPECIALDATETIME"),
+        ("Error: first\n2026-11-10 02:56:25 second", "Error: first\nSPECIALDATETIME second"),
+        ("2026-11-10 02:56:25 - Error at 2026-11-10 02:56:26", "SPECIALDATETIME - Error at SPECIALDATETIME"),
+        ("24-03-02 03:46:05,366 started", "SPECIALDATETIME started"),
+    ],
+)
+def test_replace_datetimes(text, expected_text):
+    assert text_processing.replace_datetimes(text) == expected_text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Timeout 12:30",
+        "version 1.2.3",
+        "connect to localhost:8080",
+        "ratio 1:2:3",
+        "build 20261110",
+        "id 2026-11-10-abc",
+        "path /logs/2026-11-10/run.log",
+        "file report_2026-11-10.txt",
+        "versions 1.2.3 and 24-03-02",
+    ],
+)
+def test_replace_datetimes_keeps_other_numbers(text):
+    assert text_processing.replace_datetimes(text) == text
+
+
+@pytest.mark.parametrize(
+    "text, expected_text",
+    [
+        ("SPECIALDATETIME ERROR 1 --- [main] failed", "SPECIALDATETIME failed"),
+        ("[SPECIALDATETIME] - INFO started", "SPECIALDATETIME started"),
+        ("[SPECIALDATETIME] started", "[SPECIALDATETIME] started"),
+        ("ERROR [main] failed at SPECIALDATETIME", "failed at SPECIALDATETIME"),
+    ],
+)
+def test_remove_starting_prefix_after_datetime(text, expected_text):
+    result = text_processing.remove_starting_log_level(text)
+    result = text_processing.remove_starting_thread_id(result)
+    result = text_processing.remove_starting_thread_name(result)
+    assert result == expected_text
+
+
+def test_replace_tokens_with_readable_text_datetime():
+    assert (
+        text_processing.replace_tokens_with_readable_text("failed at SPECIALDATETIME after SPECIALNUMBER s")
+        == "failed at [EXCLUDED DATETIME] after [EXCLUDED NUMBER] s"
+    )
 
 
 def test_remove_starting_log_level():
@@ -213,22 +277,6 @@ def test_find_test_methods_in_text_spec_files(text, expected_test_methods):
 
 
 @pytest.mark.parametrize(
-    "url, expected_url",
-    [
-        (
-            "amqp://user:password@10.68.56.88:5672/analyzer?heartbeat=30",  # NOSONAR
-            "amqp://10.68.56.88:5672/analyzer?heartbeat=30",  # NOSONAR
-        ),
-        ("amqps://rpuser:fkkf0+4pUn@192.68.56.88:5672", "amqps://192.68.56.88:5672"),  # NOSONAR
-        ("https://test123:aa-bb_cc@msgbroker.example.com/", "https://msgbroker.example.com/"),  # NOSONAR
-        ("https://test123:aa%20bb%40cc@msgbroker.example.com/", "https://msgbroker.example.com/"),  # NOSONAR
-    ],
-)
-def test_remove_credentials_from_url(url, expected_url):
-    assert text_processing.remove_credentials_from_url(url) == expected_url
-
-
-@pytest.mark.parametrize(
     "base_text, other_texts, expected_scores",
     [
         # Test identical texts
@@ -365,10 +413,10 @@ def test_calculate_text_similarity_no_other_texts():
 def test_calculate_text_similarity_appium_exceptions():
     """Test text similarity with appium exception files if available"""
     ios_exception = log_preparation.clean_message(
-        utils.read_file("test_res/test_logs/stacktraces", "appium_ios_exception.txt")
+        file_utils.read_file("test_res/test_logs/stacktraces", "appium_ios_exception.txt")
     )
     android_exception = log_preparation.clean_message(
-        utils.read_file("test_res/test_logs/stacktraces", "appium_android_exception.txt")
+        file_utils.read_file("test_res/test_logs/stacktraces", "appium_android_exception.txt")
     )
 
     # Test overall similarity
@@ -458,9 +506,34 @@ def test_find_last_unique_texts(test_texts, expected_result):
     assert logs_left == expected_result
 
 
-def test_extract_paths():
-    paths = text_processing.extract_paths(read_file("test_res/test_logs/webdriver", "webdriver_unexpected_output.txt"))
-    assert paths is not None
+@pytest.mark.parametrize(
+    "threshold, test_texts, expected_result",
+    [
+        (0.95, ["connection refused"], [0]),
+        (1.0, ["connection refused"], [0]),
+        (0.95, ["connection refused", "connection refused"], [1]),
+        # Equal texts are duplicates at any threshold
+        (1.0, ["connection refused", "connection refused", "connection refused"], [2]),
+        (0.0, ["connection refused", "timeout expired"], [1]),
+        (0.95, ["connection refused", "timeout expired"], [0, 1]),
+        (0.95, ["connection refused", "timeout expired", "connection refused", "timeout expired"], [2, 3]),
+    ],
+)
+def test_find_last_unique_texts_shortcuts(threshold, test_texts, expected_result):
+    assert text_processing.find_last_unique_texts(threshold, test_texts) == expected_result
+
+
+@pytest.mark.parametrize("test_texts", [[""], ["  "], ["", ""], ["!!!", "!!!"]])
+def test_find_last_unique_texts_without_tokens(test_texts):
+    with pytest.raises(ValueError):
+        text_processing.find_last_unique_texts(0.95, test_texts)
+
+
+@pytest.mark.parametrize("batch_size", [1, 2, 3, 1000])
+def test_find_last_unique_texts_in_batches(monkeypatch, batch_size):
+    texts = ["connection refused", "timeout expired", "connection refused", "disk is full", "timeout expired"]
+    monkeypatch.setattr(text_processing, "DEDUP_BATCH_SIZE", batch_size)
+    assert text_processing.find_last_unique_texts(0.95, texts) == [2, 3, 4]
 
 
 def test_detecting_messages():

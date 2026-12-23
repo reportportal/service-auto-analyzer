@@ -13,11 +13,10 @@
 #  limitations under the License.
 
 import math
-import os
 import random
 from collections import Counter, defaultdict
 from datetime import datetime
-from time import time
+from time import monotonic
 from typing import Any, Optional, Type, cast
 
 import numpy as np
@@ -25,24 +24,16 @@ import scipy.stats as stats
 from imblearn.over_sampling import BorderlineSMOTE
 from sklearn.model_selection import train_test_split
 
-from app.commons import logging, namespace_finder, object_saving
+from app import storage
+from app.commons import logging, namespace_finder
 from app.commons.model.db import Hit
 from app.commons.model.launch_objects import ApplicationConfig, SearchConfig
 from app.commons.model.ml import ModelType, TrainInfo
 from app.commons.model.test_item_index import TestItemIndexData
 from app.commons.model_chooser import ModelChooser
-from app.commons.os_client import OsClient
-from app.commons.query_builder import (
-    TEST_ITEM_SOURCE_FIELDS,
-    AutoAnalysisQueryBuilder,
-    ItemQueryBuilder,
-    SuggestQueryBuilder,
-    add_launch_id_boost,
-    add_launch_name_and_id_boost,
-    add_launch_name_boost,
-    add_start_time_decay,
-    get_log_inner_hits_name,
-)
+from app.db.db_access import DbAccess
+from app.db.db_access_factory import create_db_access
+from app.db.query_builder import TEST_ITEM_SOURCE_FIELDS, get_log_inner_hits_name
 from app.ml.boosting_featurizer import BoostingFeaturizer
 from app.ml.models import BoostingDecisionMaker, CustomBoostingDecisionMaker, DefectTypeModel
 from app.ml.suggest_boosting_featurizer import SuggestBoostingFeaturizer
@@ -52,7 +43,7 @@ from app.ml.training import (
     NEGATIVE_RATIO_MIN,
     TRAIN_DATA_RANDOM_STATES,
     TrainingEntry,
-    build_issue_history_query,
+    get_model_folder_name,
     select_history_negative_types,
     validate_proportions,
 )
@@ -67,12 +58,10 @@ SMOTE_PROPORTION = 0.4
 MIN_POSITIVE_CASES_FOR_SMOTE = 5
 MIN_P_VALUE = 0.05
 METRIC = "F1"
-SYNTHETIC_HIT_SCORE = 0.0001
 
 ITEM_FIELDS_TO_RETRIEVE = [
     "test_item_id",
     "test_item_name",
-    "unique_id",
     "test_case_hash",
     "launch_id",
     "launch_name",
@@ -109,6 +98,36 @@ def transform_data_from_feature_lists(
     return gathered_data
 
 
+def get_data_feature_ids(
+    new_model: BoostingDecisionMaker, baseline_model: Optional[BoostingDecisionMaker]
+) -> list[int]:
+    """Get the features to gather train data with: the ones of the new model, then the ones only the baseline model
+    has, so both models are evaluated with their own feature values.
+
+    :param new_model: The trained model
+    :param baseline_model: The model the new one is compared with
+    :return: Feature IDs of the columns of train data
+    """
+    feature_ids = list(new_model.feature_ids)
+    if baseline_model is not None:
+        new_features = set(feature_ids)
+        feature_ids.extend(feature for feature in baseline_model.feature_ids if feature not in new_features)
+    return feature_ids
+
+
+def select_features(data: list[list[float]], data_feature_ids: list[int], feature_ids: list[int]) -> list[list[float]]:
+    """Select columns of the given features from data.
+
+    :param data: Rows of feature values
+    :param data_feature_ids: Feature IDs of the columns of data
+    :param feature_ids: Feature IDs to select, in the order of the result columns
+    :return: Rows of the selected feature values, the data itself if the features are the same
+    """
+    if feature_ids == data_feature_ids:
+        return data
+    return transform_data_from_feature_lists(data, data_feature_ids, feature_ids)
+
+
 def fill_metric_stats(
     baseline_model_metric_result: list[float], new_model_metric_results: list[float], info_dict: dict[str, Any]
 ) -> None:
@@ -123,21 +142,57 @@ def fill_metric_stats(
     info_dict["gather_date"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def average_metric_results(model_results: dict[str, list[float]]) -> list[float]:
+    """Combine results of every metric into one result per train run, to choose the best run.
+
+    :param model_results: Metric name mapped to its result in each train run
+    :return: Combined result of each train run
+    """
+    mean_metric_results: list[float] = []
+    mean_metric_count: dict[int, int] = defaultdict(lambda: 1)
+    for metric_results in model_results.values():
+        if not mean_metric_results:
+            mean_metric_results = metric_results.copy()
+            continue
+        for i, metric_result in enumerate(metric_results):
+            metric_count = mean_metric_count[i] + 1
+            mean_metric_result = mean_metric_results[i]
+            mean_metric_results[i] = mean_metric_result + ((metric_result - mean_metric_result) / metric_count)
+            mean_metric_count[i] = metric_count
+    return mean_metric_results
+
+
 def train_several_times(
     new_model: BoostingDecisionMaker,
     data: list[list[float]],
     labels: list[int],
     random_states: Optional[list[int]] = None,
     baseline_model: Optional[BoostingDecisionMaker] = None,
+    data_feature_ids: Optional[list[int]] = None,
 ) -> tuple[dict[str, list[float]], dict[str, list[float]], bool, float]:
+    """Train the new model on several splits of train data and validate it, and the baseline model, on each of them.
+
+    :param new_model: The trained model
+    :param data: Rows of feature values
+    :param labels: Labels of the rows
+    :param random_states: Random states of the splits, `TRAIN_DATA_RANDOM_STATES` by default
+    :param baseline_model: The model the new one is compared with
+    :param data_feature_ids: Feature IDs of the columns of data, see `get_data_feature_ids`; the features of the new
+        model by default
+    :return: Baseline and new model results per metric, whether data is bad for training, and the label proportion
+    """
+    if data_feature_ids is None:
+        data_feature_ids = new_model.feature_ids
     new_model_results: dict[str, list[float]] = DefaultDict(lambda _, __: [])
     baseline_model_results: dict[str, list[float]] = DefaultDict(lambda _, __: [])
     my_random_states: list[int] = random_states if random_states else TRAIN_DATA_RANDOM_STATES
 
     bad_data, data_proportion = validate_proportions(labels)
     if not bad_data:
+        new_model_data = select_features(data, data_feature_ids, new_model.feature_ids)
+        baseline_data = select_features(data, data_feature_ids, baseline_model.feature_ids) if baseline_model else []
         for random_state in my_random_states:
-            x_train, x_test, y_train, y_test = split_data(data, labels, random_state)
+            x_train, x_test, y_train, y_test = split_data(new_model_data, labels, random_state)
             LOGGER.debug(
                 f"Train data split with random state {random_state}: train size {len(x_train)}, test size "
                 + str(len(x_test))
@@ -159,9 +214,8 @@ def train_several_times(
             new_model_results[METRIC].append(new_model.validate_model(x_test, y_test))
             LOGGER.debug("Baseline results")
             if baseline_model:
-                x_test_for_baseline = transform_data_from_feature_lists(
-                    x_test, new_model.feature_ids, baseline_model.feature_ids
-                )
+                # The same labels and random state give the same split
+                _, x_test_for_baseline, _, _ = split_data(baseline_data, labels, random_state)
                 baseline_model_results[METRIC].append(baseline_model.validate_model(x_test_for_baseline, y_test))
     return baseline_model_results, new_model_results, bad_data, data_proportion
 
@@ -251,7 +305,8 @@ def select_candidate_entries(
             rng.shuffle(selected_positive_indices)
             selected_positive_indices = selected_positive_indices[:max_positives]
 
-    selected_entries: list[tuple[int, int]] = [(idx, 1) for idx in selected_positive_indices]
+    selected_entries: list[tuple[int, int]] = []
+    selected_entries.extend((idx, 1) for idx in selected_positive_indices)
     selected_entries.extend((idx, 0) for idx in selected_negatives)
     return selected_entries
 
@@ -285,9 +340,7 @@ def build_history_negative_hits(
     """
     base_id = safe_int(request_item.test_item_id)
     inner_hits = {
-        get_log_inner_hits_name(log_index): {
-            "hits": {"hits": [{"_id": log.log_id, "_score": SYNTHETIC_HIT_SCORE, "_source": log.model_dump()}]}
-        }
+        get_log_inner_hits_name(log_index): {"hits": {"hits": [{"_id": log.log_id, "_source": log.model_dump()}]}}
         for log_index, log in enumerate(request_item.logs or [])
     }
     synthetic_hits: list[Hit[TestItemIndexData]] = []
@@ -305,7 +358,6 @@ def build_history_negative_hits(
             Hit[TestItemIndexData].from_dict(
                 {
                     "_id": synthetic_test_item_id,
-                    "_score": SYNTHETIC_HIT_SCORE,
                     "_source": synthetic_item,
                     "inner_hits": inner_hits,
                 }
@@ -377,7 +429,7 @@ def build_negative_hits(
         return []
     items = [item for item in negative_items if normalize_issue_type(item.issue_type) not in found_issue_types]
     return [
-        Hit[TestItemIndexData].from_dict({"_id": item.test_item_id, "_score": SYNTHETIC_HIT_SCORE, "_source": item})
+        Hit[TestItemIndexData].from_dict({"_id": item.test_item_id, "_source": item})
         for item in items[:negatives_number]
     ]
 
@@ -481,20 +533,16 @@ def remove_conflicting_entries(
 class AnalysisModelTraining:
     app_config: ApplicationConfig
     search_cfg: SearchConfig
-    os_client: OsClient
+    db_access: DbAccess
     model_type: ModelType
     model_class: Type[BoostingDecisionMaker]
     featurizer_class: Type[BoostingFeaturizer]
-    query_builder: ItemQueryBuilder
     filter_no_defect: bool
-    launch_boost: float
-    baseline_folder: Optional[str]
-    baseline_model: Optional[BoostingDecisionMaker]
     model_chooser: ModelChooser
-    features: list[int]
-    monotonous_features: list[int]
-    n_estimators: int
-    max_depth: int
+    configured_features: list[int]
+    configured_monotonous_features: list[int]
+    configured_n_estimators: int
+    configured_max_depth: int
 
     def __init__(
         self,
@@ -503,68 +551,51 @@ class AnalysisModelTraining:
         model_type: ModelType,
         model_chooser: ModelChooser,
         model_class: Optional[Type[BoostingDecisionMaker]] = None,
-        use_baseline_features: bool = True,
         *,
-        os_client: Optional[OsClient] = None,
+        db_access: Optional[DbAccess] = None,
     ) -> None:
+        """Create the training.
+
+        :param app_config: Application configuration
+        :param search_cfg: Search configuration
+        :param model_type: Type of the trained model, suggestion or auto-analysis
+        :param model_chooser: Chooser of the models the features are built with and of the baseline model: the
+            custom model of the project, or the global one
+        :param model_class: Class of the trained model, `CustomBoostingDecisionMaker` by default
+        :param db_access: Optional data access, the configured one is created by default
+        """
         self.app_config = app_config
         self.search_cfg = search_cfg
         self.due_proportion = 0.05
         self.due_proportion_to_smote = 0.4
-        self.launch_boost = abs(search_cfg.BoostLaunch)
-        self.os_client = os_client or OsClient(app_config=app_config)
+        self.db_access = db_access or create_db_access(app_config, search_cfg)
         self.model_type = model_type
         if model_type is ModelType.suggestion:
-            self.baseline_folder = self.search_cfg.SuggestBoostModelFolder
-            self.features = text_processing.transform_string_feature_range_into_list(
+            self.configured_features = text_processing.transform_string_feature_range_into_list(
                 self.search_cfg.SuggestBoostModelFeatures
             )
-            self.monotonous_features = text_processing.transform_string_feature_range_into_list(
+            self.configured_monotonous_features = text_processing.transform_string_feature_range_into_list(
                 self.search_cfg.SuggestBoostModelMonotonousFeatures
             )
-            self.n_estimators = self.search_cfg.SuggestBoostModelNumEstimators
-            self.max_depth = self.search_cfg.SuggestBoostModelMaxDepth
+            self.configured_n_estimators = self.search_cfg.SuggestBoostModelNumEstimators
+            self.configured_max_depth = self.search_cfg.SuggestBoostModelMaxDepth
             self.featurizer_class = SuggestBoostingFeaturizer
-            self.query_builder = SuggestQueryBuilder(self.search_cfg)
             self.filter_no_defect = False
         elif model_type is ModelType.auto_analysis:
-            self.baseline_folder = self.search_cfg.BoostModelFolder
-            self.features = text_processing.transform_string_feature_range_into_list(
+            self.configured_features = text_processing.transform_string_feature_range_into_list(
                 self.search_cfg.AutoBoostModelFeatures
             )
-            self.monotonous_features = text_processing.transform_string_feature_range_into_list(
+            self.configured_monotonous_features = text_processing.transform_string_feature_range_into_list(
                 self.search_cfg.AutoBoostModelMonotonousFeatures
             )
-            self.n_estimators = self.search_cfg.AutoBoostModelNumEstimators
-            self.max_depth = self.search_cfg.AutoBoostModelMaxDepth
+            self.configured_n_estimators = self.search_cfg.AutoBoostModelNumEstimators
+            self.configured_max_depth = self.search_cfg.AutoBoostModelMaxDepth
             self.featurizer_class = BoostingFeaturizer
-            self.query_builder = AutoAnalysisQueryBuilder(self.search_cfg)
             self.filter_no_defect = True
         else:
             raise ValueError(f"Incorrect model type {model_type}")
 
         self.model_class = model_class if model_class else CustomBoostingDecisionMaker
-
-        if self.baseline_folder:
-            self.baseline_model = BoostingDecisionMaker(object_saving.create_filesystem(self.baseline_folder))
-            self.baseline_model.load_model()
-            # Take features from baseline model if this is retraining
-            if use_baseline_features:
-                self.features = self.baseline_model.feature_ids
-                self.monotonous_features = list(self.baseline_model.monotonous_features)
-        else:
-            self.baseline_model = None
-
-        supported_features = set(self.featurizer_class.get_supported_feature_ids())
-        unsupported_features = [feature for feature in self.features if feature not in supported_features]
-        if unsupported_features:
-            LOGGER.info(f"Unsupported features are excluded from training: {unsupported_features}")
-        self.features = [feature for feature in self.features if feature in supported_features]
-        self.monotonous_features = [feature for feature in self.monotonous_features if feature in supported_features]
-
-        if not self.features:
-            raise ValueError('No feature config found, please either correct values in "search_cfg" parameter')
-
         self.namespace_finder = namespace_finder.NamespaceFinder(app_config)
         self.model_chooser = model_chooser
 
@@ -574,66 +605,11 @@ class AnalysisModelTraining:
             "min_should_match": 0.4,
             "min_word_length": self.search_cfg.MinWordLength,
             "number_of_log_lines": number_of_log_lines,
-            "boosting_model": self.baseline_folder,
             "chosen_namespaces": namespaces,
             "time_weight_decay": self.search_cfg.TimeWeightDecay,
         }
 
-    def _build_similar_items_query(
-        self,
-        request_item: TestItemIndexData,
-        exclude_issue_type: str = "",
-    ) -> dict[str, Any]:
-        query = self.query_builder.build(
-            request_item,
-            number_of_log_lines=-1,
-            min_should_match=self.search_cfg.MinShouldMatch,
-            min_logs_to_match="1",
-            filter_no_defect=self.filter_no_defect,
-            exclude_issue_type=exclude_issue_type,
-        )
-        if not query:
-            return {}
-        self._add_launch_boosts(query, request_item)
-        return add_start_time_decay(query, request_item.start_time, self.search_cfg.TimeWeightDecay)
-
-    def _add_launch_boosts(self, query: dict[str, Any], request_item: TestItemIndexData) -> None:
-        """Add the launch boosts production search uses, without its launch filtering.
-
-        Whether the current launch is excluded is decided by the analyzer mode at runtime only, so the training data
-        keeps Test Items of all launches.
-
-        :param query: Query to add boosts to
-        :param request_item: Request Test Item
-        """
-        launch_name = request_item.launch_name or ""
-        launch_id = request_item.launch_id
-        if self.model_type is ModelType.suggestion:
-            add_launch_name_boost(query, launch_name, self.launch_boost)
-            if self.launch_boost:
-                add_launch_id_boost(query, launch_id, 1 / self.launch_boost)
-        else:
-            add_launch_name_and_id_boost(query, launch_name, launch_id, self.launch_boost)
-
-    def _search_similar_items(
-        self, project_id: int, queries: list[dict[str, Any]]
-    ) -> list[list[Hit[TestItemIndexData]]]:
-        """Search for similar Test Items by several queries in batches of multi searches.
-
-        :param project_id: The project identifier
-        :param queries: Queries, an empty query means there is nothing to search by
-        :return: Found Test Items, one list per query, aligned with `queries`
-        """
-        results: list[list[Hit[TestItemIndexData]]] = [[] for _ in queries]
-        positions = [position for position, query in enumerate(queries) if query]
-        found_hits = self.os_client.msearch_batched(
-            project_id, [queries[position] for position in positions], self.search_cfg.AnalysisQueryBatchSize
-        )
-        for position, hits in zip(positions, found_hits):
-            results[position] = hits
-        return results
-
-    def _collect_similar_hits(
+    async def _collect_similar_hits(
         self,
         project_id: int,
         requests: list[tuple[TestItemIndexData, str]],
@@ -648,35 +624,34 @@ class AnalysisModelTraining:
         :param requests: Request Test Items with their positive issue types
         :return: Found Test Items, one list per request Test Item, aligned with `requests`
         """
-        queries = [self._build_similar_items_query(request_item) for request_item, _ in requests]
-        results = self._search_similar_items(project_id, queries)
+        results = await self.db_access.find_similar_items_for_training(
+            project_id, self.model_type, [(request_item, "") for request_item, _ in requests]
+        )
 
         extra_positions: list[int] = []
-        extra_queries: list[dict[str, Any]] = []
+        extra_requests: list[tuple[TestItemIndexData, str]] = []
         for position, ((request_item, positive_issue_type), hits) in enumerate(zip(requests, results)):
-            if not queries[position]:
-                continue
             issue_types = {normalize_issue_type(hit.source.issue_type) for hit in hits if hit.source.issue_type}
             if positive_issue_type and (not issue_types or issue_types == {positive_issue_type}):
                 extra_positions.append(position)
-                extra_queries.append(
-                    self._build_similar_items_query(request_item, exclude_issue_type=positive_issue_type)
-                )
+                extra_requests.append((request_item, positive_issue_type))
 
-        for position, extra_hits in zip(extra_positions, self._search_similar_items(project_id, extra_queries)):
-            hits_by_id: dict[str, Hit[TestItemIndexData]] = {}
-            for hit in results[position] + extra_hits:
-                hits_by_id[str(hit.source.test_item_id)] = hit
-            results[position] = list(hits_by_id.values())
+        if extra_requests:
+            extra_results = await self.db_access.find_similar_items_for_training(
+                project_id, self.model_type, extra_requests
+            )
+            for position, extra_hits in zip(extra_positions, extra_results):
+                hits_by_id: dict[str, Hit[TestItemIndexData]] = {}
+                for hit in results[position] + extra_hits:
+                    hits_by_id[str(hit.source.test_item_id)] = hit
+                results[position] = list(hits_by_id.values())
         return results
 
-    def _query_data(self, projects: list[int]) -> list[TrainingEntry[TestItemIndexData]]:
+    async def _query_data(self, projects: list[int]) -> list[TrainingEntry[TestItemIndexData]]:
         data: list[TrainingEntry[TestItemIndexData]] = []
-        query = build_issue_history_query(self.app_config.esChunkNumber, ITEM_FIELDS_TO_RETRIEVE)
-
         for project_id in projects:
-            for hit in self.os_client.search(project_id, query) or []:
-                entry = build_entry_from_item(project_id, hit.source)
+            async for test_item in self.db_access.iter_items_with_issue_history(project_id, ITEM_FIELDS_TO_RETRIEVE):
+                entry = build_entry_from_item(project_id, test_item)
                 if entry:
                     data.append(entry)
         return data
@@ -694,55 +669,79 @@ class AnalysisModelTraining:
             return {}
         return select_negative_items(test_items, self.filter_no_defect)
 
-    def _featurize_data(
+    async def _featurize_data(
         self,
         test_items: list[TrainingEntry[TestItemIndexData]],
         features: list[int],
         excluded_items: Optional[dict[Optional[int], set[str]]] = None,
         negative_items: Optional[dict[str, list[TestItemIndexData]]] = None,
     ) -> tuple[list[list[float]], list[int]]:
-        full_data_features, labels = [], []
+        full_data_features: list[list[float]] = []
+        labels: list[int] = []
         excluded_items = excluded_items or {}
         negative_items = negative_items or {}
         project_to_entries: dict[int, list[TrainingEntry[TestItemIndexData]]] = defaultdict(list)
         for item in test_items:
-            if not item.project_id:
-                continue
-            project_to_entries[item.project_id].append(item)
+            if item.project_id:
+                project_to_entries[item.project_id].append(item)
 
         for project_id, entries in project_to_entries.items():
-            namespaces = self.namespace_finder.get_chosen_namespaces(project_id)
-            raw_defect_type_model = self.model_chooser.choose_model(project_id, ModelType.defect_type)
-            defect_type_model = cast(DefectTypeModel, raw_defect_type_model) if raw_defect_type_model else None
-            project_excluded_items = excluded_items.get(project_id, set())
-            requests: list[tuple[TestItemIndexData, str]] = []
-            for entry in entries:
-                test_item: TestItemIndexData = entry.data
-                positive_issue_type = get_positive_issue_type(test_item)
-                if not positive_issue_type or not test_item.logs:
-                    continue
+            project_features, project_labels = await self._featurize_project(
+                project_id, entries, features, excluded_items.get(project_id, set()), negative_items
+            )
+            full_data_features.extend(project_features)
+            labels.extend(project_labels)
+        return full_data_features, labels
+
+    async def _featurize_project(
+        self,
+        project_id: int,
+        entries: list[TrainingEntry[TestItemIndexData]],
+        features: list[int],
+        excluded_items: set[str],
+        negative_items: dict[str, list[TestItemIndexData]],
+    ) -> tuple[list[list[float]], list[int]]:
+        """Convert train entries of one project into train rows.
+
+        :param project_id: The project ID
+        :param entries: Train data of the project, one entry per Test Item
+        :param features: Feature IDs to gather
+        :param excluded_items: IDs of the project's Test Items which must not be used as found ones
+        :param negative_items: Test Item ID mapped to its negative candidates
+        :return: Train rows and their labels
+        """
+        namespaces = await self.namespace_finder.get_chosen_namespaces(project_id)
+        raw_defect_type_model = await self.model_chooser.choose_model(project_id, ModelType.defect_type)
+        defect_type_model = cast(DefectTypeModel, raw_defect_type_model) if raw_defect_type_model else None
+        requests: list[tuple[TestItemIndexData, str]] = []
+        for entry in entries:
+            test_item: TestItemIndexData = entry.data
+            positive_issue_type = get_positive_issue_type(test_item)
+            if positive_issue_type and test_item.logs:
                 requests.append((test_item, positive_issue_type))
 
-            # Similar Test Items are searched for a batch of request Test Items at once, and only one batch of found
-            # Test Items is held at a time
-            batch_size = max(self.search_cfg.AnalysisQueryBatchSize, 1)
-            for offset in range(0, len(requests), batch_size):
-                batch = requests[offset : offset + batch_size]
-                for (test_item, positive_issue_type), batch_hits in zip(
-                    batch, self._collect_similar_hits(project_id, batch)
-                ):
-                    entry_features, entry_labels = self._featurize_entry(
-                        test_item,
-                        positive_issue_type,
-                        [hit for hit in batch_hits if str(hit.source.test_item_id) not in project_excluded_items],
-                        features,
-                        namespaces,
-                        defect_type_model,
-                        negative_items.get(str(test_item.test_item_id), []),
-                    )
-                    full_data_features.extend(entry_features)
-                    labels.extend(entry_labels)
-        return full_data_features, labels
+        project_features: list[list[float]] = []
+        project_labels: list[int] = []
+        # Similar Test Items are searched for a batch of request Test Items at once, and only one batch of found
+        # Test Items is held at a time
+        batch_size = max(self.search_cfg.AnalysisQueryBatchSize, 1)
+        for offset in range(0, len(requests), batch_size):
+            batch = requests[offset : offset + batch_size]
+            for (test_item, positive_issue_type), batch_hits in zip(
+                batch, await self._collect_similar_hits(project_id, batch)
+            ):
+                entry_features, entry_labels = self._featurize_entry(
+                    test_item,
+                    positive_issue_type,
+                    [hit for hit in batch_hits if str(hit.source.test_item_id) not in excluded_items],
+                    features,
+                    namespaces,
+                    defect_type_model,
+                    negative_items.get(str(test_item.test_item_id), []),
+                )
+                project_features.extend(entry_features)
+                project_labels.extend(entry_labels)
+        return project_features, project_labels
 
     def _featurize_entry(
         self,
@@ -824,95 +823,145 @@ class AnalysisModelTraining:
         data: list[list[float]],
         labels: list[int],
         random_states: Optional[list[int]] = None,
+        baseline_model: Optional[BoostingDecisionMaker] = None,
+        data_feature_ids: Optional[list[int]] = None,
     ) -> tuple[dict[str, list[float]], dict[str, list[float]], bool, float]:
-        return train_several_times(new_model, data, labels, random_states, self.baseline_model)
+        return train_several_times(new_model, data, labels, random_states, baseline_model, data_feature_ids)
 
-    def train(self, project_info: TrainInfo) -> tuple[int, dict[str, Any]]:
-        time_training = time()
+    async def _get_model(self, project_id: int, global_model: bool = False) -> Optional[BoostingDecisionMaker]:
+        """Get a model of the trained type: the custom model of the project if it has one, or the global one.
+
+        :param project_id: The project ID
+        :param global_model: Whether to get the global model even if the project has a custom one
+        :return: The model, or None if there is no custom model to use and the global model folder is not configured
+        """
+        model = await self.model_chooser.choose_model(
+            project_id, self.model_type, custom_model_prob=0.0 if global_model else 1.0
+        )
+        if isinstance(model, BoostingDecisionMaker):
+            return model
+        return None
+
+    def _choose_features(self, global_model: Optional[BoostingDecisionMaker]) -> tuple[list[int], Optional[list[int]]]:
+        """Choose features of the new model: the configured ones, or the ones of the global model.
+
+        :param global_model: The global model of the trained type
+        :return: Feature IDs and monotonous feature IDs
+        :raises ValueError: If no features are configured and the global model has none
+        """
+        features: Optional[list[int]] = None
+        if self.configured_features:
+            features = self.configured_features
+        elif global_model:
+            features = global_model.feature_ids
+        if not features:
+            raise ValueError("No feature config found, please correct values in configuration parameter")
+
+        monotonous_features: Optional[list[int]] = None
+        if self.configured_monotonous_features:
+            monotonous_features = self.configured_monotonous_features
+        elif global_model and not self.configured_features:
+            monotonous_features = list(global_model.monotonous_features)
+        return features, monotonous_features
+
+    @staticmethod
+    def _is_new_model_better(
+        baseline_model_results: dict[str, list[float]],
+        new_model_results: dict[str, list[float]],
+        train_log_info: DefaultDict[str, dict[str, Any]],
+    ) -> bool:
+        """Compare results of the new model with the baseline ones, and put the statistics into the train log.
+
+        :param baseline_model_results: Metric name mapped to its result of the baseline model in each train run
+        :param new_model_results: Metric name mapped to its result of the new model in each train run
+        :param train_log_info: Train log, metric name mapped to its statistics
+        :return: Whether the new model is significantly better than the baseline one by every metric
+        """
+        LOGGER.debug(f"Baseline test results {baseline_model_results}")
+        LOGGER.debug(f"New model test results {new_model_results}")
+        p_values: list[float] = []
+        new_metrics_better = True
+        for metric, metric_results in new_model_results.items():
+            info_dict = train_log_info[metric]
+            fill_metric_stats(baseline_model_results[metric], metric_results, info_dict)
+            p_value = info_dict["p_value"]
+            p_values.append(float(p_value))
+            mean_metric = info_dict["new_model_mean_metric"]
+            baseline_mean_metric = info_dict["baseline_mean_metric"]
+            new_metrics_better = new_metrics_better and mean_metric > baseline_mean_metric and mean_metric >= 0.4
+            LOGGER.info(
+                f"Model training validation results: p-value={p_value:.3f}; mean {metric} metric "
+                f"baseline={baseline_mean_metric:.3f}; mean new model={mean_metric:.3f}."
+            )
+        return max(p_values) < MIN_P_VALUE and new_metrics_better
+
+    async def train(self, project_info: TrainInfo) -> tuple[int, dict[str, Any]]:
+        time_training = monotonic()
         model_name = f'{project_info.model_type.name}_model_{datetime.now().strftime("%Y-%m-%d")}'
-        baseline_model = os.path.basename(self.baseline_folder) if self.baseline_folder else ""
+        baseline_model = await self._get_model(project_info.project)
+        baseline_model_folder = get_model_folder_name(baseline_model)
         new_model_folder = f"{project_info.model_type.name}_model/{model_name}/"
 
-        LOGGER.info(f'Train "{self.model_type.name}" model using class: {self.model_class}')
+        features, monotonous_features = self._choose_features(await self._get_model(project_info.project, True))
+
+        LOGGER.info(f'Train "{self.model_type.name}" model using class: {self.model_class.__name__}')
         new_model = self.model_class(
-            object_saving.create(self.app_config, project_id=project_info.project, path=new_model_folder),
-            features=self.features,
-            monotonous_features=self.monotonous_features,
-            n_estimators=self.n_estimators,
-            max_depth=self.max_depth,
+            storage.create(self.app_config, project_id=project_info.project, path=new_model_folder),
+            features=features,
+            monotonous_features=monotonous_features,
+            n_estimators=self.configured_n_estimators,
+            max_depth=self.configured_max_depth,
         )
 
         train_log_info: DefaultDict[str, dict[str, Any]] = DefaultDict(
-            lambda _, k: get_info_template(project_info, baseline_model, model_name, k)
+            lambda _, k: get_info_template(project_info, baseline_model_folder, model_name, k)
         )
 
         LOGGER.debug(f"Initialized model training {project_info.model_type.name}")
         projects = [project_info.project]
         if project_info.additional_projects:
             projects.extend(project_info.additional_projects)
-        raw_train_data = self._query_data(projects)
+        raw_train_data = await self._query_data(projects)
         train_entries, excluded_items = remove_conflicting_entries(raw_train_data)
         negative_items = self._balance_data(train_entries)
-        train_data, labels = self._featurize_data(train_entries, new_model.feature_ids, excluded_items, negative_items)
+        # The baseline model is evaluated with its own features, which the new model may not have
+        data_feature_ids = get_data_feature_ids(new_model, baseline_model)
+        LOGGER.debug(f"Features of the new model: {new_model.feature_ids}")
+        if len(data_feature_ids) > len(new_model.feature_ids):
+            LOGGER.debug(f"Features of the baseline model only: {data_feature_ids[len(new_model.feature_ids):]}")
+        train_data, labels = await self._featurize_data(
+            train_entries, data_feature_ids, excluded_items, negative_items
+        )
         LOGGER.debug(f"Loaded data for model training {self.model_type.name}")
 
         baseline_model_results, new_model_results, bad_data, data_proportion = self._train_several_times(
-            new_model, train_data, labels
+            new_model, train_data, labels, baseline_model=baseline_model, data_feature_ids=data_feature_ids
         )
         for metric in new_model_results:
             train_log_info[metric]["data_size"] = len(labels)
             train_log_info[metric]["bad_data_proportion"] = int(bad_data)
             train_log_info[metric]["data_proportion"] = data_proportion
 
-        use_custom_model = False
-        mean_metric_results: list[float] = []
-        mean_metric_count: dict[int, int] = defaultdict(lambda: 1)
-        if not bad_data:
-            LOGGER.debug(f"Baseline test results {baseline_model_results}")
-            LOGGER.debug(f"New model test results {new_model_results}")
-            p_values = []
-            new_metrics_better = True
-            for metric, metric_results in new_model_results.items():
-                info_dict = train_log_info[metric]
-                fill_metric_stats(baseline_model_results[metric], metric_results, info_dict)
-                p_value = info_dict["p_value"]
-                p_values.append(p_value)
-                mean_metric = info_dict["new_model_mean_metric"]
-                baseline_mean_metric = info_dict["baseline_mean_metric"]
-                new_metrics_better = new_metrics_better and mean_metric > baseline_mean_metric and mean_metric >= 0.4
-                LOGGER.info(
-                    f"Model training validation results: p-value={p_value:.3f}; mean {metric} metric "
-                    f"baseline={baseline_mean_metric:.3f}; mean new model={mean_metric:.3f}."
-                )
-                if mean_metric_results:
-                    for i in range(len(metric_results)):
-                        metric_count = mean_metric_count[i] + 1
-                        mean_metric_result = mean_metric_results[i]
-                        mean_metric_results[i] = mean_metric_result + (
-                            (mean_metric_result - metric_results[i]) / metric_count
-                        )
-                        mean_metric_count[i] = metric_count
-                else:
-                    mean_metric_results = metric_results.copy()
-
-            if max(p_values) < MIN_P_VALUE and new_metrics_better:
-                use_custom_model = True
-
+        use_custom_model = not bad_data and self._is_new_model_better(
+            baseline_model_results, new_model_results, train_log_info
+        )
         if use_custom_model:
             LOGGER.debug("Custom model should be saved")
+            mean_metric_results = average_metric_results(new_model_results)
             max_train_result_idx = int(np.argmax(mean_metric_results)) if mean_metric_results else 0
             best_random_state = TRAIN_DATA_RANDOM_STATES[max_train_result_idx]
 
             LOGGER.info(f"Perform final training with random state: {best_random_state}")
-            self._train_several_times(new_model, train_data, labels, [best_random_state])
-            if self.model_chooser:
-                self.model_chooser.delete_old_model(project_info.model_type, project_info.project)
-            new_model.save_model()
+            self._train_several_times(
+                new_model, train_data, labels, [best_random_state], baseline_model, data_feature_ids
+            )
+            await self.model_chooser.delete_old_model(project_info.model_type, project_info.project)
+            await new_model.save_model()
             train_log_info[METRIC]["model_saved"] = 1
         else:
             train_log_info[METRIC]["model_saved"] = 0
 
-        time_spent = time() - time_training
+        time_spent = monotonic() - time_training
         train_log_info[METRIC]["time_spent"] = time_spent
         train_log_info[METRIC]["module_version"] = [self.app_config.appVersion]
 

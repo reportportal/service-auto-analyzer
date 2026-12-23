@@ -14,16 +14,31 @@
 
 from typing import Optional, override
 
-from app.commons.object_saving.object_saver import ObjectSaver
 from app.ml.models.defect_type_model import DefectTypeModel
+from app.storage.object_saver import ObjectSaver
 
 MODEL_TAG = "custom defect type model"
 
 
 class CustomDefectTypeModel(DefectTypeModel):
 
-    def __init__(self, object_saver: ObjectSaver, n_estimators: Optional[int] = None):
-        super().__init__(object_saver, MODEL_TAG, n_estimators=n_estimators)
+    def __init__(
+        self,
+        object_saver: ObjectSaver,
+        n_estimators: Optional[int] = None,
+        *,
+        min_samples_leaf: Optional[int] = None,
+        max_features: Optional[int | float | str] = None,
+        path: Optional[str] = None,
+    ) -> None:
+        super().__init__(
+            object_saver,
+            MODEL_TAG,
+            n_estimators=n_estimators,
+            min_samples_leaf=min_samples_leaf,
+            max_features=max_features,
+            path=path,
+        )
 
     @property
     @override

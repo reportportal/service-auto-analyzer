@@ -21,7 +21,7 @@ def basic_prepare(message: str) -> str:
     cleaned_message = message.strip()
     # Sometimes log level goes first
     cleaned_message = text_processing.remove_starting_log_level(cleaned_message)
-    cleaned_message = text_processing.remove_starting_datetime(cleaned_message)
+    cleaned_message = text_processing.replace_datetimes(cleaned_message)
     cleaned_message = text_processing.remove_starting_log_level(cleaned_message)
     cleaned_message = text_processing.remove_starting_thread_id(cleaned_message)
     cleaned_message = text_processing.remove_starting_thread_name(cleaned_message)

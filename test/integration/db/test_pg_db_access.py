@@ -826,9 +826,10 @@ async def test_failed_cluster_query_cancels_the_other_ones(db: PgDbAccess):
         (ClusterLog.create("failing" if i == 0 else f"waiting{i}", terms(10), make_log(f"r{i}", terms(10))), 0.95)
         for i in range(pg_client.CLUSTER_CONNECTIONS)
     ]
+    candidates = db.find_cluster_candidates(launch_info, requests)
     with mock.patch.object(db, "_run_cluster_query", run_cluster_query):
         with pytest.raises(ExceptionGroup) as error:
-            await collect(db.find_cluster_candidates(launch_info, requests))
+            await collect(candidates)
 
     assert [str(exception) for exception in error.value.exceptions] == ["cluster query failed"]
     assert sorted(cancelled) == [f"waiting{i}" for i in range(1, pg_client.CLUSTER_CONNECTIONS)]

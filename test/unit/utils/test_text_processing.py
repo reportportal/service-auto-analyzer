@@ -506,6 +506,36 @@ def test_find_last_unique_texts(test_texts, expected_result):
     assert logs_left == expected_result
 
 
+@pytest.mark.parametrize(
+    "threshold, test_texts, expected_result",
+    [
+        (0.95, ["connection refused"], [0]),
+        (1.0, ["connection refused"], [0]),
+        (0.95, ["connection refused", "connection refused"], [1]),
+        # Equal texts are duplicates at any threshold
+        (1.0, ["connection refused", "connection refused", "connection refused"], [2]),
+        (0.0, ["connection refused", "timeout expired"], [1]),
+        (0.95, ["connection refused", "timeout expired"], [0, 1]),
+        (0.95, ["connection refused", "timeout expired", "connection refused", "timeout expired"], [2, 3]),
+    ],
+)
+def test_find_last_unique_texts_shortcuts(threshold, test_texts, expected_result):
+    assert text_processing.find_last_unique_texts(threshold, test_texts) == expected_result
+
+
+@pytest.mark.parametrize("test_texts", [[""], ["  "], ["", ""], ["!!!", "!!!"]])
+def test_find_last_unique_texts_without_tokens(test_texts):
+    with pytest.raises(ValueError):
+        text_processing.find_last_unique_texts(0.95, test_texts)
+
+
+@pytest.mark.parametrize("batch_size", [1, 2, 3, 1000])
+def test_find_last_unique_texts_in_batches(monkeypatch, batch_size):
+    texts = ["connection refused", "timeout expired", "connection refused", "disk is full", "timeout expired"]
+    monkeypatch.setattr(text_processing, "DEDUP_BATCH_SIZE", batch_size)
+    assert text_processing.find_last_unique_texts(0.95, texts) == [2, 3, 4]
+
+
 def test_detecting_messages():
     example_logs = get_fixture("example_logs.json", to_json=True)
     for idx, example in enumerate(example_logs):

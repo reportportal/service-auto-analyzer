@@ -43,6 +43,13 @@ APPLICATION_NAME = "rp-analyzer"
 SERVER_SETTINGS: dict[str, str] = {"application_name": APPLICATION_NAME, "jit": "off"}
 HEALTH_CHECK_TIMEOUT = 10
 POOL_SIZE = 2
+"""Connections kept per process: the database is shared with ReportPortal's service-api, the analyzer must not
+take more connections than it needs."""
+CLUSTER_CONNECTIONS = POOL_SIZE
+"""Number of connections the cluster queries of a batch run on at once, no more than the pool keeps."""
+PREPARED_STATEMENT_CACHE_SIZE = 10
+"""Prepared statements kept per connection. The server keeps a plan for each of them: with the default of 100 a
+server process grew to 170 MB of its own memory, with 10 it stays at 65 MB at the same speed."""
 POOL_MAX_OVERFLOW = 2
 POOL_RECYCLE_SECONDS = 1800
 SCHEMA_LOCK_ID = 0x5250_4141_5343_4D41
@@ -95,7 +102,10 @@ def create_pg_engine(
     # Imported here, so the mapping and its date utilities are not loaded until a database is created
     from app.db.pg_schema import SCHEMA_PLACEHOLDER
 
-    connect_args: dict[str, object] = {"server_settings": dict(SERVER_SETTINGS)}
+    connect_args: dict[str, object] = {
+        "server_settings": dict(SERVER_SETTINGS),
+        "prepared_statement_cache_size": PREPARED_STATEMENT_CACHE_SIZE,
+    }
     if timeout is not None:
         connect_args["timeout"] = timeout
         connect_args["command_timeout"] = timeout

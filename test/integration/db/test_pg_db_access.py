@@ -785,15 +785,54 @@ async def test_cluster_queries_are_planned_with_their_values(db: PgDbAccess):
         return await original_run(connection, query, merged)
 
     launch_info = LaunchInfoForClustering(launch=make_launch(), project=PROJECT_ID, numberOfLogLines=-1)
-    log = ClusterLog.create("request", terms(10), make_log("r", terms(10)))
+    # More requests than connections a batch runs its queries on
+    requests_number = pg_client.CLUSTER_CONNECTIONS + 2
+    requests = [
+        (ClusterLog.create("request", terms(10), make_log(f"r{i}", terms(10))), 0.95) for i in range(requests_number)
+    ]
     with mock.patch.object(db, "_run_cluster_query", run_cluster_query):
-        hits = await collect(db.find_cluster_candidates(launch_info, [(log, 0.95)]))
+        hits = await collect(db.find_cluster_candidates(launch_info, requests))
 
-    assert [[hit.source.test_item_id for hit in batch] for batch in hits] == [["1"]]
-
-    assert plan_cache_modes == ["force_custom_plan"]
+    assert [[hit.source.test_item_id for hit in batch] for batch in hits] == [["1"]] * requests_number
+    assert plan_cache_modes == ["force_custom_plan"] * requests_number
     async with db._connect() as connection:
         assert (await connection.execute(text("SHOW plan_cache_mode"))).scalar_one() == "auto"
+
+
+async def test_failed_cluster_query_cancels_the_other_ones(db: PgDbAccess):
+    await db.index_test_items(
+        PROJECT_ID, [make_item("1", [make_log("11", terms(10), cluster_message="c", cluster_with_numbers=True)])]
+    )
+    cancelled = []
+    waiting = []
+    all_waiting = asyncio.Event()
+
+    async def run_cluster_query(connection, query, merged):
+        if query[1]["item_id"] == "failing":
+            await all_waiting.wait()
+            raise RuntimeError("cluster query failed")
+        waiting.append(query[1]["item_id"])
+        if len(waiting) == pg_client.CLUSTER_CONNECTIONS - 1:
+            all_waiting.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled.append(query[1]["item_id"])
+            raise
+        return []
+
+    launch_info = LaunchInfoForClustering(launch=make_launch(), project=PROJECT_ID, numberOfLogLines=-1)
+    requests = [
+        (ClusterLog.create("failing" if i == 0 else f"waiting{i}", terms(10), make_log(f"r{i}", terms(10))), 0.95)
+        for i in range(pg_client.CLUSTER_CONNECTIONS)
+    ]
+    candidates = db.find_cluster_candidates(launch_info, requests)
+    with mock.patch.object(db, "_run_cluster_query", run_cluster_query):
+        with pytest.raises(ExceptionGroup) as error:
+            await collect(candidates)
+
+    assert [str(exception) for exception in error.value.exceptions] == ["cluster query failed"]
+    assert sorted(cancelled) == [f"waiting{i}" for i in range(1, pg_client.CLUSTER_CONNECTIONS)]
 
 
 async def test_find_cluster_candidates(db: PgDbAccess):

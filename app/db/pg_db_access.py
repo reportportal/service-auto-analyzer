@@ -30,6 +30,7 @@ A search of Test Items similar to a request one reads few rows, however many Tes
 The result is the same as of scoring every matching Test Item.
 """
 
+import asyncio
 import hashlib
 import json
 from contextlib import aclosing, asynccontextmanager
@@ -53,6 +54,7 @@ from sqlalchemy import (
     Text,
     and_,
     any_,
+    bindparam,
     case,
     cast,
     column,
@@ -74,7 +76,7 @@ from sqlalchemy import (
     update,
     values,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, TIMESTAMP, aggregate_order_by, array
+from sqlalchemy.dialects.postgresql import ARRAY, TIMESTAMP, TSQUERY, aggregate_order_by, array
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from typing_extensions import Unpack
@@ -111,6 +113,7 @@ from app.db.pg_query_builder import (
     TermQuery,
     TermStatSource,
     build_empty_term_stats_delete,
+    build_prefilter_tsquery,
     build_request_terms_query,
     build_term_stats_change,
     build_time_decay,
@@ -693,8 +696,50 @@ def _build_inner_hits(state: SearchState, item: StoredItem) -> dict[str, list[di
     return inner_hits
 
 
+@dataclass(frozen=True)
+class TermQueryTemplate:
+    """A `TermQuery` whose terms are statement parameters, so one statement serves all queries of its shape."""
+
+    name: str
+    counted: bool
+    """Whether more than one term is required, so the matched terms are counted."""
+
+    def _count(self, tsv: ColumnElement[Any]) -> ColumnElement[int]:
+        terms = cast(bindparam(f"{self.name}_terms", type_=ARRAY(Text)), ARRAY(Text))
+        return func.length(tsv) - func.length(func.ts_delete(tsv, terms))
+
+    def match(self, tsv: ColumnElement[Any]) -> ColumnElement[bool]:
+        condition = tsv.bool_op("@@")(cast(bindparam(f"{self.name}_prefilter", type_=Text), TSQUERY))
+        if not self.counted:
+            return condition
+        return and_(condition, self._count(tsv) >= bindparam(f"{self.name}_required", type_=Integer))
+
+    def share(self, tsv: ColumnElement[Any]) -> ColumnElement[float]:
+        return cast(self._count(tsv), Float) / bindparam(f"{self.name}_size", type_=Float)
+
+    def values(self, query: TermQuery) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            f"{self.name}_terms": list(query.terms),
+            f"{self.name}_prefilter": build_prefilter_tsquery(query.rarest_terms or query.terms, query.required),
+            f"{self.name}_size": float(len(query.terms)),
+        }
+        if self.counted:
+            result[f"{self.name}_required"] = query.required
+        return result
+
+
+ClusterQuery = tuple[AnySelect, dict[str, Any]]
+"""The statement of a cluster query and its parameter values."""
+
+ITEM_HIT = Hit[TestItemIndexData]
+"""The hit model of a found Test Item: parametrizing the generic model per hit took a tenth of the search time."""
+
+
 class PgDbAccess(DbAccess):
     """Data access over PostgreSQL tables of the analyzer schema."""
+
+    _cluster_templates: dict[tuple[Any, ...], AnySelect] = {}
+    """Cluster statements by their shape, shared by all instances: the schema is mapped at execution."""
 
     app_config: ApplicationConfig
     search_cfg: SearchConfig
@@ -736,9 +781,15 @@ class PgDbAccess(DbAccess):
         return await pg_client.get_engine(self.app_config)
 
     @asynccontextmanager
-    async def _connect(self) -> AsyncIterator[AsyncConnection]:
-        """Open a connection without a transaction of its own, for reads."""
+    async def _connect(self, autocommit: bool = False) -> AsyncIterator[AsyncConnection]:
+        """Open a connection without a transaction of its own, for reads.
+
+        :param autocommit: Run every statement on its own, without BEGIN and ROLLBACK round trips around them; a
+                           statement reads one snapshot either way, as in a READ COMMITTED transaction
+        """
         engine = await self._get_engine()
+        if autocommit:
+            engine = engine.execution_options(isolation_level="AUTOCOMMIT")
         async with engine.connect() as connection:
             yield connection
 
@@ -808,7 +859,7 @@ class PgDbAccess(DbAccess):
 
     @staticmethod
     async def _insert_rows(connection: AsyncConnection, row_type: type[Base], rows: list[dict[str, Any]]) -> None:
-        """Insert rows with multi-row statements, one round trip per statement instead of one per row.
+        """Insert rows with one statement run for every row in a single protocol batch.
 
         :param connection: Connection in a transaction
         :param row_type: The mapped class of the table
@@ -816,9 +867,9 @@ class PgDbAccess(DbAccess):
         """
         if not rows:
             return
-        rows_per_statement = max(MAX_STATEMENT_PARAMETERS // len(rows[0]), 1)
-        for chunk in _chunks(rows, rows_per_statement):
-            await connection.execute(insert(get_table(row_type)).values(list(chunk)))
+        # One cached statement run per row in one protocol batch. A multi-row statement is compiled anew on every
+        # call, and the server keeps a plan of several megabytes for each of its shapes
+        await connection.execute(insert(get_table(row_type)), rows)
 
     # Contents, signatures and term statistics
 
@@ -1235,7 +1286,10 @@ class PgDbAccess(DbAccess):
         """
         test_item_ids = [item.test_item_id for item in chunk]
         item_condition = _any_of(ITEM_TABLE.c.test_item_id, test_item_ids)
-        garbage = await self._find_garbage(connection, project_id, item_condition)
+        # New Test Items have nothing to replace: one probe instead of three garbage queries and a delete
+        probe = select(ITEM_TABLE.c.test_item_id).where(ITEM_TABLE.c.project_id == project_id, item_condition)
+        is_new = (await connection.execute(probe.limit(1))).first() is None
+        garbage = Garbage() if is_new else await self._find_garbage(connection, project_id, item_condition)
         log_contents = [[ContentData.of_log(log) for log in item.logs or []] for item in chunk]
         merged_contents = [
             ContentData.of_merged_log(merged) for item in chunk for merged in item.merged_small_logs or []
@@ -1249,7 +1303,8 @@ class PgDbAccess(DbAccess):
             for item, ids in zip(chunk, item_content_ids)
         ]
         signature_ids = await self._store_signatures(connection, project_id, signatures)
-        await connection.execute(delete(ITEM_TABLE).where(ITEM_TABLE.c.project_id == project_id, item_condition))
+        if not is_new:
+            await connection.execute(delete(ITEM_TABLE).where(ITEM_TABLE.c.project_id == project_id, item_condition))
         await self._insert_rows(
             connection,
             TestItemRow,
@@ -2483,7 +2538,7 @@ class PgDbAccess(DbAccess):
                 if item is None:
                     continue
                 hits.append(
-                    Hit[TestItemIndexData].model_validate(
+                    ITEM_HIT.model_validate(
                         {"source": item.to_model(ITEM_SEARCH_FIELDS), "inner_hits": _build_inner_hits(state, item)}
                     )
                 )
@@ -2535,7 +2590,7 @@ class PgDbAccess(DbAccess):
         """
         if not requests:
             return []
-        async with self._connect() as connection:
+        async with self._connect(autocommit=True) as connection:
             searches = await self._prepare_item_searches(connection, project_id, requests)
             groups: dict[int, list[tuple[int, ItemSearch]]] = {}
             for position, ((_, options), search) in enumerate(zip(requests, searches)):
@@ -2654,7 +2709,7 @@ class PgDbAccess(DbAccess):
         log: ClusterLog,
         message_query: TermQuery,
         exceptions_query: Optional[TermQuery],
-    ) -> Optional[AnySelect]:
+    ) -> Optional[ClusterQuery]:
         """Build a query of Test Items with logs which can join the cluster of the log, the counterpart of
         `build_cluster_similar_items_query`.
 
@@ -2662,14 +2717,74 @@ class PgDbAccess(DbAccess):
         :param log: Log of the launch, the first one in its cluster
         :param message_query: Query of the message
         :param exceptions_query: Query of the found exceptions, if the log has them
-        :return: Query of rows (Test Item ID, launch ID, launch name, found log fields), best first, or None if
-                 nothing can be found
+        :return: Statement and its parameter values of the query of rows (Test Item ID, launch ID, launch name, found
+                 log fields), best first, or None if nothing can be found
         """
         if not message_query.can_match or (exceptions_query is not None and not exceptions_query.can_match):
             return None
-        project = int(launch_info.project)
-        table = MERGED_LOG_TABLE if log.merged else LOG_TABLE
-        kind = ContentKind.MERGED_LOG if log.merged else ContentKind.LOG
+        status_codes = (log.data.potential_status_codes or "").strip()
+        launch = launch_info.launch
+        values: dict[str, Any] = {
+            "project": int(launch_info.project),
+            "min_level": launch.analyzerConfig.minimumLogLevel,
+            "with_numbers": not launch_info.cleanNumbers,
+            "item_id": str(log.test_item_id),
+            "launch_name": launch.launchName,
+            "launch_id": str(launch.launchId),
+            "now": datetime.now(),
+        }
+        # The statement of a shape is built once, its values are parameters: building it per log took a third of
+        # the search time
+        shape = (
+            log.merged,
+            message_query.required > 1,
+            None if exceptions_query is None else exceptions_query.required > 1,
+            bool(status_codes),
+            launch_info.forUpdate,
+            self.search_cfg.TimeWeightDecay,
+        )
+        template = self._cluster_templates.get(shape)
+        if template is None:
+            template = self._cluster_statement(
+                log.merged,
+                TermQueryTemplate("message", shape[1]),
+                None if exceptions_query is None else TermQueryTemplate("exceptions", bool(shape[2])),
+                bindparam("status_codes", type_=Text) if status_codes else None,
+                launch_info.forUpdate,
+                project=bindparam("project", type_=BigInteger),
+                min_level=bindparam("min_level", type_=Integer),
+                with_numbers=bindparam("with_numbers", type_=Boolean),
+                item_id=bindparam("item_id", type_=Text),
+                launch_name=bindparam("launch_name", type_=Text),
+                launch_id=bindparam("launch_id", type_=Text),
+                now=bindparam("now", type_=TIMESTAMP),
+            )
+            self._cluster_templates[shape] = template
+        values.update(TermQueryTemplate("message", shape[1]).values(message_query))
+        if exceptions_query is not None:
+            values.update(TermQueryTemplate("exceptions", bool(shape[2])).values(exceptions_query))
+        if status_codes:
+            values["status_codes"] = status_codes
+        return template, values
+
+    def _cluster_statement(
+        self,
+        merged: bool,
+        message_query: Any,
+        exceptions_query: Any,
+        status_codes: Any,
+        for_update: bool,
+        project: Any,
+        min_level: Any,
+        with_numbers: Any,
+        item_id: Any,
+        launch_name: Any,
+        launch_id: Any,
+        now: Any,
+    ) -> AnySelect:
+        """Build the cluster query of a log, values are either literals or parameters of a reused statement."""
+        table = MERGED_LOG_TABLE if merged else LOG_TABLE
+        kind = ContentKind.MERGED_LOG if merged else ContentKind.LOG
         content_score: ColumnElement[float] = message_query.share(CONTENT_TABLE.c.whole_message_tsv)
         content_conditions = [
             CONTENT_TABLE.c.project_id == project,
@@ -2679,10 +2794,11 @@ class PgDbAccess(DbAccess):
         if exceptions_query is not None:
             content_conditions.append(exceptions_query.match(CONTENT_TABLE.c.found_exceptions_tsv))
             content_score = content_score + exceptions_query.share(CONTENT_TABLE.c.found_exceptions_tsv)
-        status_codes = (log.data.potential_status_codes or "").strip()
-        if status_codes:
+        if status_codes is not None:
             # Clustering requires the same codes in the same order
-            content_conditions.append(same_status_codes(CONTENT_TABLE.c.potential_status_codes, status_codes))
+            content_conditions.append(
+                func.coalesce(func.btrim(CONTENT_TABLE.c.potential_status_codes), "") == status_codes
+            )
         contents = (
             select(CONTENT_TABLE.c.content_id, content_score.label("content_score"))
             .where(*content_conditions)
@@ -2701,28 +2817,27 @@ class PgDbAccess(DbAccess):
             .select_from(table.join(contents, table.c.content_id == contents.c.content_id))
             .where(
                 table.c.project_id == project,
-                table.c.log_level >= launch_info.launch.analyzerConfig.minimumLogLevel,
-                table.c.cluster_with_numbers == (not launch_info.cleanNumbers),
+                table.c.log_level >= min_level,
+                table.c.cluster_with_numbers == with_numbers,
                 is_not_blank(table.c.cluster_message),
             )
         )
         log_hits = hits.cte("log_hits")
 
-        launch = launch_info.launch
         item_conditions: list[ColumnElement[bool]] = [
             ITEM_TABLE.c.issue_type.is_not(None),
-            ITEM_TABLE.c.test_item_id != str(log.test_item_id),
+            ITEM_TABLE.c.test_item_id != item_id,
         ]
         score: ColumnElement[float] = log_hits.c.log_score + case(
-            (ITEM_TABLE.c.launch_name == launch.launchName, 1.0), else_=0.0
+            (ITEM_TABLE.c.launch_name == launch_name, 1.0), else_=0.0
         )
-        if launch_info.forUpdate:
-            score = score + case((ITEM_TABLE.c.launch_id == str(launch.launchId), 1.0), else_=0.0)
+        if for_update:
+            score = score + case((ITEM_TABLE.c.launch_id == launch_id, 1.0), else_=0.0)
         else:
-            item_conditions.append(ITEM_TABLE.c.launch_id.is_distinct_from(str(launch.launchId)))
+            item_conditions.append(ITEM_TABLE.c.launch_id.is_distinct_from(launch_id))
         score = score * build_time_decay(
             ITEM_TABLE.c.start_time,
-            datetime.now(),
+            now,
             self.search_cfg.TimeWeightDecay,
             CLUSTER_MIN_TIME_DECAY_MULTIPLIER,
         )
@@ -2745,7 +2860,7 @@ class PgDbAccess(DbAccess):
             .limit(CLUSTER_QUERY_SIZE)
             .cte("top_items")
         )
-        id_column = table.c.log_ids if log.merged else table.c.log_id
+        id_column = table.c.log_ids if merged else table.c.log_id
         log_columns = [
             CONTENT_TABLE.c[name] if name in MERGED_LOG_CONTENT_FIELDS else table.c[name]
             for name in CLUSTER_LOG_FIELDS
@@ -2779,13 +2894,13 @@ class PgDbAccess(DbAccess):
         )
 
     async def _run_cluster_query(
-        self, connection: AsyncConnection, query: Optional[AnySelect], merged: bool
+        self, connection: AsyncConnection, query: Optional[ClusterQuery], merged: bool
     ) -> list[ClusterHit]:
         if query is None:
             return []
         path = MERGED_LOGS_PATH if merged else LOGS_PATH
         found: dict[str, dict[str, Any]] = {}
-        for row in (await connection.execute(query)).mappings():
+        for row in (await connection.execute(*query)).mappings():
             hit = found.setdefault(
                 row["test_item_id"],
                 {
@@ -2802,6 +2917,54 @@ class PgDbAccess(DbAccess):
                 {"source": {name: value for name, value in log_source.items() if value is not None}}
             )
         return [ClusterHit.model_validate(hit) for hit in found.values()]
+
+    async def _run_cluster_query_batch(
+        self,
+        indices: Sequence[int],
+        own: Optional[AsyncConnection],
+        queries: Sequence[Optional[ClusterQuery]],
+        merged: Sequence[bool],
+        results: list[list[ClusterHit]],
+    ) -> None:
+        """Run a share of the cluster queries of a batch on one connection.
+
+        :param indices: Indices of the queries to run
+        :param own: The connection of the batch, or None to open a new connection planned with the query values
+        :param queries: Queries of the logs of the batch
+        :param merged: Whether each log is a merged one
+        :param results: Hits of each query, filled in at the indices
+        """
+        if own is not None:
+            for index in indices:
+                results[index] = await self._run_cluster_query(own, queries[index], merged[index])
+            return
+        async with self._connect() as other:
+            await other.execute(text("SET LOCAL plan_cache_mode = force_custom_plan"))
+            for index in indices:
+                results[index] = await self._run_cluster_query(other, queries[index], merged[index])
+
+    async def _run_cluster_queries(
+        self, connection: AsyncConnection, queries: Sequence[Optional[ClusterQuery]], merged: Sequence[bool]
+    ) -> list[list[ClusterHit]]:
+        """Run the cluster queries of a batch on several connections at once, the counterpart of `msearch`.
+
+        :param connection: The connection of the batch, runs a share of the queries
+        :param queries: Queries of the logs
+        :param merged: Whether each log is a merged one
+        :return: Hits of each query, in the order of the queries
+        """
+        results: list[list[ClusterHit]] = [[] for _ in queries]
+        pending = [index for index, query in enumerate(queries) if query is not None]
+        workers = min(pg_client.CLUSTER_CONNECTIONS, len(pending))
+
+        shares = [pending[worker::workers] for worker in range(workers)]
+        # A task group cancels the other shares if one fails, so none of them outlives the connection of the batch
+        async with asyncio.TaskGroup() as group:
+            for worker, share in enumerate(shares):
+                group.create_task(
+                    self._run_cluster_query_batch(share, connection if worker == 0 else None, queries, merged, results)
+                )
+        return results
 
     async def find_cluster_candidates(
         self, launch_info: LaunchInfoForClustering, requests: Sequence[tuple[ClusterLog, float]]
@@ -2834,14 +2997,14 @@ class PgDbAccess(DbAccess):
                         )
                     )
                 term_queries = await self._build_term_queries(connection, project, term_requests)
-                results = []
+                queries = []
                 for position, (log, _) in enumerate(batch):
                     message_query = term_queries[position * 2]
                     exceptions_query = (
                         term_queries[position * 2 + 1] if (log.data.found_exceptions or "").strip() else None
                     )
-                    query = self._build_cluster_query(launch_info, log, message_query, exceptions_query)
-                    results.append(await self._run_cluster_query(connection, query, log.merged))
+                    queries.append(self._build_cluster_query(launch_info, log, message_query, exceptions_query))
+                results = await self._run_cluster_queries(connection, queries, [log.merged for log, _ in batch])
             for result in results:
                 yield result
 

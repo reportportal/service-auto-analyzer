@@ -1,4 +1,4 @@
-FROM dhi.io/python@sha256:59e294f032676d220ab4a20cb70bfbcd6e55450fdd324db6e2647fcf84560b2e AS test
+FROM dhi.io/python@sha256:1be34e73ac15730abca28cc1185c30c4211f6997c0c396f8fff6994fe30268d7 AS test
 USER root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends make \
@@ -21,7 +21,7 @@ RUN "${VIRTUAL_ENV}/bin/pip" install --upgrade pip \
 RUN "${VIRTUAL_ENV}/bin/pip" install --no-cache-dir -r requirements-dev.txt
 RUN make test-all
 
-FROM dhi.io/python@sha256:59e294f032676d220ab4a20cb70bfbcd6e55450fdd324db6e2647fcf84560b2e AS builder
+FROM dhi.io/python@sha256:1be34e73ac15730abca28cc1185c30c4211f6997c0c396f8fff6994fe30268d7 AS builder
 RUN apt-get update \
     && apt-get install -y --no-install-recommends make \
     && python -m venv /venv \
@@ -53,7 +53,7 @@ RUN mkdir -p -m 0744 /backend/storage \
     && cp -r /build/app /backend/ \
     && cp -r /build/res /backend/
 
-FROM dhi.io/python@sha256:3f0c632edb52d423bd703972f14d6fafcfdc186ee69792097a5e03a44e2d7402
+FROM dhi.io/python@sha256:71b9ba4cd531d2c712e22d708beff5a22cefdc459e529edaad2abf7423750197
 WORKDIR /backend
 COPY --from=builder /backend ./
 COPY --from=builder /venv /venv

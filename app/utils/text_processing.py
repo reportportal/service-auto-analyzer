@@ -1094,6 +1094,15 @@ DEDUP_BATCH_SIZE = 1000
 """Number of texts compared with all the others at once: a batch takes `8 * DEDUP_BATCH_SIZE * len(texts)` bytes."""
 
 
+def has_tokens(text: str) -> bool:
+    """Check whether the text has at least one word or number, so that it can be compared with other texts.
+
+    :param text: Text to check
+    :return: True if the text has a word or a number, False if it is empty or consists of other characters only
+    """
+    return DEDUP_TOKEN.search(text) is not None
+
+
 def find_last_unique_texts(threshold: float, texts: list[str]) -> list[int]:
     """Find the last occurrence indices of unique texts using similarity-based deduplication.
 
@@ -1114,8 +1123,8 @@ def find_last_unique_texts(threshold: float, texts: list[str]) -> list[int]:
     :return: list[int]: Sorted list of indices representing the last occurrence of each unique text
           group.
 
-    :raises: ValueError in case of empty input text list, since it's not possible to initialize vectorizer in this
-        case.
+    :raises: ValueError in case of empty input text list or if none of the texts has a word or a number, see
+        `has_tokens`, since it's not possible to initialize vectorizer in these cases.
     """
     if not texts:
         raise ValueError("Input texts cannot be empty")
@@ -1123,7 +1132,7 @@ def find_last_unique_texts(threshold: float, texts: list[str]) -> list[int]:
     count = len(texts)
     # A single text or equal texts need no vectorizer: equal texts are duplicates, most Test Items have one or two
     # error logs
-    if DEDUP_TOKEN.search(texts[0]) and texts.count(texts[0]) == count:
+    if has_tokens(texts[0]) and texts.count(texts[0]) == count:
         return [count - 1]
     matrix = _calculate_tfidf_matrix(texts, use_idf=True)
     # Similarities of a batch of texts with all texts at once instead of one `cosine_similarity` call per text

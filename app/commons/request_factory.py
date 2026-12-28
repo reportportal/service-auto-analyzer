@@ -174,7 +174,8 @@ def prepare_test_items(
         logs = [log for log in test_item.logs if log.logLevel >= minimal_log_level]
         log_messages = [log.message for log in logs]
         logs_to_take: list[int] = []
-        if log_messages:
+        # Logs without a single word or number, e.g. empty ones, have nothing to compare or to search by
+        if any(text_processing.has_tokens(message) for message in log_messages):
             logs_to_take = text_processing.find_last_unique_texts(similarity_threshold_to_drop, log_messages)
         prepared_logs = []
         for log_order, log_idx in enumerate(logs_to_take[-number_of_logs_to_index:]):

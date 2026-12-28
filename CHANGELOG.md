@@ -44,6 +44,7 @@
 - With `DISABLE_TRAIN=true` the `train` queue had no consumer and could grow forever, now its messages are discarded, by @HardNorth
 - `namespace_finder` requests with launches of several projects saved namespaces of all of them under the last project, by @HardNorth
 - Deprecated `ANALYZER_BINSTORE_TYPE` config parameter was ignored, now it's used if `DATASTORE_TYPE` is not set, by @HardNorth
+- A Test Item whose error logs have no words or numbers, e.g. a single empty log, stopped the processing of all Test Items of the request, now only this Test Item is left without logs, by @DzmitryHumianiuk
 
 ## [6.0.1]
 ### Fixed

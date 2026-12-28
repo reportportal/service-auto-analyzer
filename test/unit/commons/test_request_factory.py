@@ -699,3 +699,22 @@ class TestPrepareTestItem:
         assert log_data.log_id == "9001"
         assert log_data.potential_status_codes == "500"
         assert log_data.found_exceptions == ""
+
+
+@pytest.mark.parametrize("messages", [[""], [" \n\t"], ["", ""], ["---", "..."], ["---", "---"]])
+def test_logs_without_words_do_not_affect_other_test_items(messages: list[str]):
+    logs = [Log(logId=number, logLevel=40000, message=message) for number, message in enumerate(messages)]
+    error = Log(logId=100, logLevel=40000, message="java.lang.IllegalStateException: Connection is closed")
+    launch = Launch(
+        launchId=1,
+        project=1,
+        testItems=[
+            TestItem(testItemId=1, isAutoAnalyzed=False, logs=logs),
+            TestItem(testItemId=2, isAutoAnalyzed=False, logs=[error]),
+        ],
+    )
+
+    silent, failed = prepare_test_items(launch)
+
+    assert (silent.test_item_id, silent.logs, silent.log_count, silent.error_hash) == ("1", [], 0, None)
+    assert [log.log_id for log in failed.logs] == ["100"]
